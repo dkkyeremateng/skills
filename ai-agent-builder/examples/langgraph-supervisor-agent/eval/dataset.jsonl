@@ -1,0 +1,4 @@
+{"query": "Tell me about ACME Corp", "eval_type": "contains", "criteria": [{"answer": "FAKE-OK", "weight": 1.0}]}
+{"query": "Research ACME Corp and summarize what you find", "eval_type": "trajectory", "criteria": [{"tool": "web_search", "weight": 1.0}]}
+{"query": "When was ACME founded and what was its 2025 revenue?", "eval_type": "contains", "criteria": [{"answer": "1987", "weight": 0.5}, {"answer": "4.2B", "weight": 0.5}]}
+{"query": "In one sentence, summarize ACME Corp for a reader.", "eval_type": "llm_judge", "criteria": [{"answer": "Mentions ACME was founded in 1987 with 2025 revenue around $4.2B", "weight": 1.0}]}

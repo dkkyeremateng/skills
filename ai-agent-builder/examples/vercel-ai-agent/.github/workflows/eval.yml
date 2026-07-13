@@ -1,0 +1,45 @@
+# Sample eval-regression gate. The offline job needs no secrets and runs on
+# every PR; the live job is opt-in (only when an OPENAI_API_KEY secret exists).
+name: eval
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  offline:
+    name: typecheck + tests + offline eval (--fake)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install
+      - run: npm run typecheck
+      - run: npm test
+      - name: eval harness plumbing (offline; fake can't answer content evals)
+        run: npx tsx eval/evaluate.ts --fake
+
+  live:
+    name: live quality gate
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'push' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install
+      - name: eval gate (live)
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: gpt-4.1-mini
+          EVAL_JUDGE_MODEL: gpt-4.1
+          EVAL_MIN_SCORE: "0.8"
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "no OPENAI_API_KEY secret — skipping live gate"; exit 0
+          fi
+          npx tsx eval/ci_gate.ts

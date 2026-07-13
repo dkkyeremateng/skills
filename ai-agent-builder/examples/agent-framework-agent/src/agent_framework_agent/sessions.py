@@ -1,0 +1,84 @@
+"""Session transcript persistence (home-dir store).
+
+The scaffold is conversational and workspace-free, so a "session" is just a
+conversation record: a JSONL of (query, answer) turns. This lets a session be
+listed (``/sessions``, ``--list-sessions``) and its conversation replayed on
+resume (``/resume NAME``, ``--resume NAME``).
+
+Framework-independent: the TUI and the headless CLI both write here. The store
+lives under the home dir (``~/.<package-name>/sessions``) with an env override
+(``AGENT_FRAMEWORK_SESSIONS_DIR``) so tests stay hermetic.
+
+Note: replaying a transcript restores the *visible* conversation, not the
+model's in-process memory — the adapter's per-session agent state is always
+fresh when a session id is first used in a process.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+ENV_VAR = "AGENT_FRAMEWORK_SESSIONS_DIR"
+
+
+def store_dir() -> Path:
+    """Directory holding one ``<session_id>.jsonl`` per session."""
+    return Path(os.environ.get(ENV_VAR) or Path.home() / f".{__package__.replace('_', '-')}" / "sessions")
+
+
+def _path(session_id: str) -> Path:
+    return store_dir() / f"{session_id}.jsonl"
+
+
+def log_turn(session_id: str, query: str, answer: str) -> None:
+    """Append one (query, answer) turn to the session's transcript."""
+    rec = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "query": query, "answer": answer}
+    base = store_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    with _path(session_id).open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+def read_transcript(session_id: str) -> list[dict]:
+    """Every recorded turn, oldest first; tolerant of partial/corrupt lines."""
+    path = _path(session_id)
+    if not path.exists():
+        return []
+    turns: list[dict] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            turns.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return turns
+
+
+def list_sessions() -> list[dict]:
+    """Saved sessions under the store, most-recently-modified first.
+
+    Each entry: ``{name, turns, mtime}`` where ``name`` is the session id that
+    ``--session``/``--resume``/``/resume`` take."""
+    base = store_dir()
+    if not base.exists():
+        return []
+    out: list[dict] = []
+    for p in sorted(base.glob("*.jsonl")):
+        if not p.is_file():
+            continue
+        out.append({
+            "name": p.stem,
+            "turns": len(read_transcript(p.stem)),
+            "mtime": p.stat().st_mtime,
+        })
+    out.sort(key=lambda s: s["mtime"], reverse=True)
+    return out
+
+
+def session_exists(name: str) -> bool:
+    return _path(name).exists()

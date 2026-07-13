@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "crewai-agent"
+version = "0.1.0"
+description = "Two-agent sequential CrewAI crew (researcher + writer) with a Textual chat TUI"
+requires-python = ">=3.10"
+dependencies = [
+    "crewai>=1.15,<2.0",
+    "textual>=1.0",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+]
+# Optional OpenTelemetry export (Langfuse / LangSmith / Phoenix / any OTLP
+# collector). Enable at runtime with AGENT_TRACING=1 or OTEL_EXPORTER_OTLP_*.
+tracing = [
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-exporter-otlp-proto-http>=1.27",
+]
+
+[project.scripts]
+crewai-agent = "crewai_agent.main:cli"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/crewai_agent"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

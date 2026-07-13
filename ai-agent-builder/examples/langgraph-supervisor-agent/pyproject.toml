@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "langgraph-supervisor-agent"
+version = "0.1.0"
+description = "LangGraph supervisor multi-agent scaffold (supervisor + researcher + writer) with a Textual chat TUI, headless CLI, and offline eval harness"
+requires-python = ">=3.10"
+dependencies = [
+    "langgraph>=1.0,<2.0",
+    "langchain>=1.0,<2.0",
+    "langchain-openai>=1.0",
+    "textual>=1.0",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+]
+# Optional OpenTelemetry export (Langfuse / LangSmith / Phoenix / any OTLP
+# collector). Enable at runtime with AGENT_TRACING=1 or OTEL_EXPORTER_OTLP_*.
+tracing = [
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-exporter-otlp-proto-http>=1.27",
+]
+
+[project.scripts]
+langgraph-supervisor-agent = "langgraph_supervisor_agent.main:cli"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/langgraph_supervisor_agent"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

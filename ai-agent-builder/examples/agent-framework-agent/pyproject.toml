@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-framework-agent"
+version = "0.1.0"
+description = "Microsoft Agent Framework single-agent scaffold: Textual TUI, headless CLI, offline eval"
+requires-python = ">=3.10"
+dependencies = [
+    "agent-framework>=1.11,<2",
+    "agent-framework-openai>=1.10,<2",
+    "textual>=1.0",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+]
+# Optional OpenTelemetry export (Langfuse / LangSmith / Phoenix / any OTLP
+# collector). Enable at runtime with AGENT_TRACING=1 or OTEL_EXPORTER_OTLP_*.
+tracing = [
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-exporter-otlp-proto-http>=1.27",
+]
+
+[project.scripts]
+agent-framework-agent = "agent_framework_agent.main:cli"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_framework_agent"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

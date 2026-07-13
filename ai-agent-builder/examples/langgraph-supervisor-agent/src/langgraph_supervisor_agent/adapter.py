@@ -1,0 +1,246 @@
+"""Framework adapter: bridges the supervisor team graph to the AgentEvent stream.
+
+Interfaces (TUI, headless CLI, eval) depend only on ``run_turn``. Unlike the
+single-agent scaffold this maps a **multi-agent** graph, so it uses
+``astream(stream_mode="updates")`` — one payload per node execution — and
+attributes each event to the emitting agent (``agent`` field) with a ``depth``
+(supervisor = 0, specialists = 1) that the TUI indents.
+
+Per node:
+  supervisor -> ``status`` ("route -> X") + ``reasoning`` (routing rationale)
+  researcher -> ``tool_start``/``tool_end`` (its web_search) + ``reasoning`` (findings)
+  writer     -> ``token`` stream of the final answer
+
+The final answer is the **writer's** message (the last message is the
+supervisor routing to "done", not the answer). Usage is summed across the turn.
+"""
+
+import contextlib
+import os
+import time
+from typing import Any
+
+from langchain_core.messages import AIMessage, ToolMessage
+
+try:
+    from langchain_core.callbacks import get_usage_metadata_callback
+except Exception:  # pragma: no cover - older langchain-core
+    get_usage_metadata_callback = None
+
+from .events import AgentEvent, format_duration
+from .graph import build_graph, summarize_messages
+from .memory import get_memory, inject
+from .pricing import context_cap
+
+_DEPTH = {"supervisor": 0, "researcher": 1, "writer": 1}
+
+_graphs: dict[tuple[str, bool, str | None, bool], Any] = {}
+
+
+def _graph_for(session_id: str, fake: bool, model: str | None, think: bool):
+    key = (session_id, fake, model, think)
+    if key not in _graphs:
+        _graphs[key] = build_graph(fake=fake, model=model, think=think)
+    return _graphs[key]
+
+
+def reset_session(session_id: str) -> None:
+    """Drop cached graphs for a session so its next turn starts fresh."""
+    for key in [k for k in _graphs if k[0] == session_id]:
+        _graphs.pop(key, None)
+    _last_input.pop(session_id, None)
+
+
+# Auto-compaction (interface-agnostic): the last turn's input-token count per
+# session, used to decide whether to compact *before* the next turn.
+_last_input: dict[str, int] = {}
+
+
+def _autocompact_fraction() -> float | None:
+    """Fraction of the context window at which run_turn compacts before a turn,
+    from AGENT_AUTO_COMPACT (e.g. "0.85"). Unset / non-numeric / outside (0,1]
+    disables it — default behavior unchanged."""
+    raw = os.environ.get("AGENT_AUTO_COMPACT")
+    if not raw:
+        return None
+    try:
+        frac = float(raw)
+    except ValueError:
+        return None
+    return frac if 0 < frac <= 1 else None
+
+
+def _resolved_model(model: str | None) -> str:
+    return model or os.environ.get("OPENAI_MODEL") or "gpt-4.1-mini"
+
+
+COMPACT_KEEP_LAST = 4  # recent messages left verbatim after the summary seed
+
+
+async def compact_session(
+    session_id: str,
+    fake: bool = False,
+    model: str | None = None,
+    think: bool = True,
+    keep_last: int = COMPACT_KEEP_LAST,
+) -> dict:
+    """Summarize the older messages in this team's shared thread and rewrite its
+    checkpoint so the running context (and ctx%) shrinks, while recent turns stay
+    verbatim and the conversation continues coherently.
+
+    Reads the thread's message history from the graph's checkpointer, summarizes
+    all but the last ``keep_last`` messages (rounded forward to a user-message
+    boundary so the kept tail never starts mid tool-call), and replaces the
+    history with a single summary message followed by that tail. Returns
+    ``{"removed", "kept", "summary"}``; ``removed == 0`` means there was too
+    little history to be worth compacting (a no-op)."""
+    from langchain_core.messages import HumanMessage, RemoveMessage
+    from langgraph.graph.message import REMOVE_ALL_MESSAGES
+
+    config = {"configurable": {"thread_id": session_id}}
+    graph = _graph_for(session_id, fake, model, think)
+    # The supervisor node writes to `messages` in both the fake and real teams, so
+    # attribute the state rewrite to it.
+    as_node = "supervisor"
+
+    state = await graph.aget_state(config)
+    messages = list(state.values.get("messages", []))
+    if len(messages) <= keep_last + 1:
+        return {"removed": 0, "kept": len(messages), "summary": ""}
+
+    # Cut at or after the target so the kept tail begins on a user message (or is
+    # empty) — never a bare ToolMessage that would dangle without its AI tool-call.
+    cut = len(messages) - keep_last
+    while cut < len(messages) and not isinstance(messages[cut], HumanMessage):
+        cut += 1
+    head, tail = messages[:cut], messages[cut:]
+    if not head:
+        return {"removed": 0, "kept": len(messages), "summary": ""}
+
+    if fake:
+        summary = f"[compacted {len(head)} earlier message(s)]"
+    else:
+        summary = await summarize_messages(head, model=model)
+
+    seed = HumanMessage(content=f"Summary of the earlier conversation:\n{summary}")
+    await graph.aupdate_state(
+        config,
+        {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), seed, *tail]},
+        as_node=as_node,
+    )
+    return {"removed": len(head), "kept": len(tail) + 1, "summary": summary}
+
+
+def _strip_tag(content: str) -> str:
+    """Remove a leading ``[agent]`` attribution tag for display."""
+    if content.startswith("[") and "] " in content:
+        return content.split("] ", 1)[1]
+    return content
+
+
+def _sum_usage(usage_metadata) -> tuple[int, int, int]:
+    tin = tout = tcache = 0
+    for v in (usage_metadata or {}).values():
+        tin += int(v.get("input_tokens", 0) or 0)
+        tout += int(v.get("output_tokens", 0) or 0)
+        tcache += int((v.get("input_token_details") or {}).get("cache_read", 0) or 0)
+    return tin, tout, tcache
+
+
+def _messages_of(payload) -> list:
+    return payload.get("messages", []) if isinstance(payload, dict) else []
+
+
+async def run_turn(
+    user_msg: str,
+    session_id: str,
+    fake: bool = False,
+    model: str | None = None,
+    think: bool = True,
+):
+    """Run one team turn: per-agent status/reasoning/tool events, the writer's
+    streamed answer, then exactly one ``usage`` and one ``final`` (or ``error``)."""
+    config = {"configurable": {"thread_id": session_id}}
+    mem = get_memory()
+    recalled = mem.recall(user_msg) if mem else []
+    inputs = {"messages": [{"role": "user", "content": inject(recalled, user_msg)}]}
+    pending: dict[str, tuple[str, float]] = {}  # tool_call_id -> (name, start)
+    answer_parts: list[str] = []
+    try:
+        graph = _graph_for(session_id, fake, model, think)
+        if recalled:
+            yield AgentEvent("status", f"recalled {len(recalled)} memory item(s)")
+        frac = _autocompact_fraction()
+        if frac is not None:
+            prev = _last_input.get(session_id, 0)
+            cap = context_cap(_resolved_model(model))
+            if prev and prev >= cap * frac:
+                res = await compact_session(session_id, fake=fake, model=model, think=think)
+                if res.get("removed"):
+                    _last_input[session_id] = 0
+                    yield AgentEvent(
+                        "status",
+                        f"auto-compacted {res['removed']} older message(s) — context "
+                        f"was ~{round(prev / cap * 100)}% of the window",
+                    )
+        cb_ctx = (
+            get_usage_metadata_callback()
+            if get_usage_metadata_callback is not None
+            else contextlib.nullcontext()
+        )
+        with cb_ctx as cb:
+            async for update in graph.astream(inputs, config, stream_mode="updates"):
+                for node, payload in update.items():
+                    depth = _DEPTH.get(node, 1)
+                    for msg in _messages_of(payload):
+                        if isinstance(msg, ToolMessage):
+                            name, started = pending.pop(msg.tool_call_id, (msg.name or "tool", time.monotonic()))
+                            dt = time.monotonic() - started
+                            ok = getattr(msg, "status", "success") != "error"
+                            yield AgentEvent(
+                                "tool_end", f"{node} · {name} {'✓' if ok else '✗'} ({format_duration(dt)})",
+                                agent=node, tool=name, detail=str(msg.content)[:600],
+                                duration=dt, ok=ok, call_id=msg.tool_call_id, depth=depth,
+                            )
+                            continue
+                        if isinstance(msg, AIMessage) and msg.tool_calls:
+                            for tc in msg.tool_calls:
+                                cid = tc.get("id") or tc.get("name") or "tool"
+                                pending[cid] = (tc.get("name") or "tool", time.monotonic())
+                                yield AgentEvent(
+                                    "tool_start", f"{node} · {tc.get('name')} …",
+                                    agent=node, tool=tc.get("name") or "tool",
+                                    detail=str(tc.get("args") or "")[:400], call_id=cid, depth=depth,
+                                )
+                            continue
+                        text = _strip_tag(str(getattr(msg, "content", "") or ""))
+                        if not text:
+                            continue
+                        if node == "writer":
+                            answer_parts.append(text)
+                            yield AgentEvent("token", text, agent=node, depth=depth)
+                        elif node == "supervisor":
+                            nxt = payload.get("next", "") if isinstance(payload, dict) else ""
+                            yield AgentEvent("status", f"supervisor → {nxt}", agent=node, depth=depth)
+                        else:  # researcher findings
+                            if think:
+                                yield AgentEvent("reasoning", text, agent=node, depth=depth)
+                    # Reasoning from a node's message additional_kwargs (routing rationale).
+                    if think:
+                        for msg in _messages_of(payload):
+                            rc = (getattr(msg, "additional_kwargs", None) or {}).get("reasoning_content")
+                            if rc:
+                                yield AgentEvent("reasoning", rc, agent=node, depth=_DEPTH.get(node, 1))
+            tokens_in, tokens_out, tokens_cache = _sum_usage(getattr(cb, "usage_metadata", None))
+        if not answer_parts:
+            # Real mode may not tag the writer's message; fall back to graph state.
+            state = await graph.aget_state(config)
+            answer_parts.append(_strip_tag(str(state.values["messages"][-1].content)))
+        answer = "".join(answer_parts)
+        if mem:
+            mem.remember(user_msg, answer)  # persist the exchange
+        _last_input[session_id] = tokens_in
+        yield AgentEvent("usage", "", tokens_in=tokens_in, tokens_out=tokens_out, tokens_cache=tokens_cache)
+        yield AgentEvent("final", answer)
+    except Exception as e:  # surface as an event, never raise into the UI
+        yield AgentEvent("error", str(e))

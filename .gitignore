@@ -1,0 +1,33 @@
+# Tooling / agent scratch
+.agent/
+.claude/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+
+# Node / TypeScript
+node_modules/
+*.tsbuildinfo
+
+# Secrets & local config (templates are committed as .env.example)
+.env
+.env.*
+!.env.example
+
+# Eval run artifacts
+**/eval/results.jsonl
+
+# Editor / OS
+.DS_Store
+*.log
+.idea/
+.vscode/

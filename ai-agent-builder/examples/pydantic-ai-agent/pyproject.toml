@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pydantic-ai-agent"
+version = "0.1.0"
+description = "Pydantic AI single-agent scaffold: Textual TUI, headless CLI, offline eval"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic-ai>=1.0,<3",
+    "textual>=1.0",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+]
+# Optional OpenTelemetry export (Langfuse / LangSmith / Phoenix / any OTLP
+# collector). Enable at runtime with AGENT_TRACING=1 or OTEL_EXPORTER_OTLP_*.
+tracing = [
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-exporter-otlp-proto-http>=1.27",
+]
+
+[project.scripts]
+pydantic-ai-agent = "pydantic_ai_agent.main:cli"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pydantic_ai_agent"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

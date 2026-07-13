@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.env
+eval/results.jsonl
+*.log
+.DS_Store
