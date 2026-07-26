@@ -569,9 +569,9 @@ class AgentApp(App):
        tell reasoning apart from a tool call. */
     .thinking-panel { border-left: vkey #6b6b6b; }
     .thinking-body { margin: 0 1; height: auto; }
-    /* Taller than a typical tool-result panel: a code review's read_source
-       results are whole files, so give expanded panels more room before the
-       inner scrollbar kicks in. overflow-y: auto (RichLog defaults to `scroll`)
+    /* Taller than a typical tool-result panel: a researcher's web_search result
+       is free-form text and can run to many lines, so give expanded panels more
+       room before the inner scrollbar kicks in. overflow-y: auto (RichLog defaults to `scroll`)
        shows the vertical scrollbar ONLY when content overflows — otherwise the
        always-on thumb fills the track and reads as a black square at the right
        edge; overflow-x: hidden drops the horizontal bar (content wraps). */
@@ -615,6 +615,7 @@ class AgentApp(App):
         self._tok_out = 0
         self._tok_cache = 0
         self._ctx_pct = 0
+        self._ctx_in = 0
         self._busy = False
         self._turn_started = 0.0
         self._spin = 0
@@ -872,6 +873,7 @@ class AgentApp(App):
         or just-compacted context (they rebuild on the next turn's usage event)."""
         self._tok_in = self._tok_out = self._tok_cache = 0
         self._ctx_pct = 0
+        self._ctx_in = 0
         self._render_statusbar()
 
     def _compact(self) -> None:
@@ -1166,8 +1168,14 @@ class AgentApp(App):
                     self._tok_in += ev.tokens_in
                     self._tok_out += ev.tokens_out
                     self._tok_cache += ev.tokens_cache
+                    # Session totals keep accumulating (that is what you pay
+                    # for), but the context bar tracks the most recent call's
+                    # input — the live conversation size, which compaction
+                    # shrinks. Summing would only ever climb toward 100%.
+                    if ev.tokens_in:
+                        self._ctx_in = ev.tokens_in
                     model, _ = _model_provider(self.fake, self.model_override)
-                    self._ctx_pct = _context_pct(model, self._tok_in)
+                    self._ctx_pct = _context_pct(model, self._ctx_in)
                     self._render_statusbar()
                 elif ev.kind == "status":
                     self._line(f"• {ev.text}", "dim")
@@ -1230,6 +1238,19 @@ class AgentApp(App):
                     self._exit_code = 1
             if final_text:
                 sessions.log_turn(self.session_id, msg, final_text)
+            if self.once:
+                self.exit(return_code=self._exit_code)
+        except Exception as e:  # a failed turn must never take the app down
+            # Textual exits the app on an unhandled worker error, so anything
+            # escaping run_turn (a corrupt memory store, a transcript write
+            # that fails) is rendered like any other error instead. Cancellation
+            # is a BaseException and still propagates, so Esc keeps working.
+            if self._processing is not None:
+                self._processing.mark_error(str(e))
+                self._processing = None
+            else:
+                self._line(f"error  {e}", "bold red")
+            self._exit_code = 1
             if self.once:
                 self.exit(return_code=self._exit_code)
         finally:

@@ -141,14 +141,17 @@ async def compact_session(
     if not msgs or len(msgs) <= keep_last + 1:
         return {"removed": 0, "kept": len(msgs or []), "summary": ""}
 
-    # Cut at or after the target so the kept tail begins on a user message (or is
-    # empty) — never a bare assistant/tool message that would dangle.
-    cut = len(msgs) - keep_last
-    while cut < len(msgs) and getattr(msgs[cut], "role", None) != "user":
-        cut += 1
-    head, tail = msgs[:cut], msgs[cut:]
-    if not head:
+    # Cut on a user-message boundary so the kept tail always begins a turn --
+    # never a bare assistant/tool message that would dangle. Prefer the
+    # boundary at or before the target (keeping a little more than keep_last);
+    # scanning forward instead can run past the end, which would compact the
+    # whole thread and drop the most recent turn entirely.
+    target = len(msgs) - keep_last
+    starts = [i for i, m in enumerate(msgs) if getattr(m, "role", None) == "user" and i > 0]
+    cut = next((i for i in reversed(starts) if i <= target), None) or next(iter(starts), None)
+    if cut is None:  # only one turn in the thread — nothing safe to cut
         return {"removed": 0, "kept": len(msgs), "summary": ""}
+    head, tail = msgs[:cut], msgs[cut:]
 
     # Fake mode has no model to summarize with; stub the recap so /compact is
     # exercised offline (tests, --fake).
@@ -204,10 +207,11 @@ async def run_turn(
     # Long-term memory (opt-in via MEMORY_BACKEND): recall relevant facts and
     # inject them into the prompt; remember the exchange after the answer.
     mem = get_memory()
-    recalled = mem.recall(user_msg) if mem else []
+    recalled: list[str] = []
     parts: list[str] = []
     pending: dict[str, dict] = {}  # call_id -> {name, started, thought?}
     tokens_in = tokens_out = tokens_cache = 0
+    last_call_in = 0  # input tokens of the most recent call = context size
     try:
         # The fake client never emits reasoning; inject one deterministic event
         # up front so the 💭 panel renders before the answer, as a real reasoning
@@ -216,6 +220,9 @@ async def run_turn(
             yield AgentEvent(
                 "reasoning", "Assessing the request before answering.", agent=AGENT_NAME
             )
+        # Inside the try: a corrupt memory store must surface as an error event
+        # like any other failure, never raise out of the generator.
+        recalled = mem.recall(user_msg) if mem else []
         if recalled:
             yield AgentEvent("status", f"recalled {len(recalled)} memory item(s)")
         frac = _autocompact_fraction()
@@ -287,12 +294,17 @@ async def run_turn(
                     )
                 elif ctype == "usage" and not fake:
                     u = content.usage_details or {}
+                    # Billing sums every call; the context is only what the last
+                    # call carried (each step re-sends the conversation).
+                    last_call_in = int(u.get("input_token_count", 0) or 0) or last_call_in
                     tokens_in += int(u.get("input_token_count", 0) or 0)
                     tokens_out += int(u.get("output_token_count", 0) or 0)
                     tokens_cache += int(u.get("cache_read_input_token_count", 0) or 0)
         if mem:
             mem.remember(user_msg, "".join(parts))  # persist the exchange for future turns
-        _last_input[session_id] = tokens_in  # feeds the next turn's auto-compact check
+        # Context size for the next turn's auto-compact check: the last call's
+        # input, not the billed sum over every call in the turn.
+        _last_input[session_id] = last_call_in or tokens_in
         # Exactly one usage event per turn (all-zero in fake mode), before final.
         yield AgentEvent(
             "usage", "", tokens_in=tokens_in, tokens_out=tokens_out, tokens_cache=tokens_cache

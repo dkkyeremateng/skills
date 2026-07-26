@@ -124,17 +124,22 @@ async def compact_session(
     msgs = _history.get(key)
     if not msgs or len(msgs) <= keep_last + 1:
         return {"removed": 0, "kept": len(msgs or []), "summary": ""}
-    # Advance the cut forward to the next user turn so the kept tail starts on a
-    # user message, never a bare assistant/tool response.
-    cut = len(msgs) - keep_last
-    while cut < len(msgs) and not (
-        type(msgs[cut]).__name__ == "ModelRequest"
-        and any(isinstance(p, UserPromptPart) for p in getattr(msgs[cut], "parts", []))
-    ):
-        cut += 1
-    head, tail = msgs[:cut], msgs[cut:]
-    if not head:
+    # Cut on a user-turn boundary so the kept tail starts on a user message,
+    # never a bare assistant/tool response. Prefer the boundary at or before
+    # the target (keeping a little more than keep_last); scanning forward
+    # instead can run past the end, which would compact the whole history and
+    # drop the most recent turn entirely.
+    def _is_user_turn(m) -> bool:
+        return type(m).__name__ == "ModelRequest" and any(
+            isinstance(p, UserPromptPart) for p in getattr(m, "parts", [])
+        )
+
+    target = len(msgs) - keep_last
+    starts = [i for i, m in enumerate(msgs) if _is_user_turn(m) and i > 0]
+    cut = next((i for i in reversed(starts) if i <= target), None) or next(iter(starts), None)
+    if cut is None:  # only one turn in the history — nothing safe to cut
         return {"removed": 0, "kept": len(msgs), "summary": ""}
+    head, tail = msgs[:cut], msgs[cut:]
     if fake:
         summary = f"[compacted {len(head)} earlier message(s)]"
     else:
@@ -184,7 +189,7 @@ async def run_turn(
     key = _agent_for(session_id, fake, model, think)
     agent = _sessions[key]
     mem = get_memory()
-    recalled = mem.recall(user_msg) if mem else []
+    recalled: list[str] = []
     parts: list[str] = []
     # call_id -> {name, started, is_think, args}. The think tool is deferred: its
     # reasoning event is emitted when its result returns (stamped with duration).
@@ -195,6 +200,9 @@ async def run_turn(
             yield AgentEvent(
                 "reasoning", "Assessing the request before answering.", agent=AGENT_NAME
             )
+        # Inside the try: a corrupt memory store must surface as an error event
+        # like any other failure, never raise out of the generator.
+        recalled = mem.recall(user_msg) if mem else []
         if recalled:
             yield AgentEvent("status", f"recalled {len(recalled)} memory item(s)")
         frac = _autocompact_fraction()
@@ -293,9 +301,19 @@ async def run_turn(
                         tokens_in = int(u.input_tokens or 0)
                         tokens_out = int(u.output_tokens or 0)
                         tokens_cache = int(u.cache_read_tokens or 0)
-                    # Record end-of-turn input total so the *next* turn can decide
-                    # whether to auto-compact before running (see _autocompact_fraction).
-                    _last_input[session_id] = tokens_in
+                    # Record the context size so the *next* turn can decide
+                    # whether to auto-compact (see _autocompact_fraction).
+                    # ``result.usage`` is the run total — a tool-using turn
+                    # re-sends the whole conversation on every step, so only the
+                    # last response's input reflects the live context.
+                    responses = [
+                        m for m in result.all_messages()
+                        if type(m).__name__ == "ModelResponse"
+                    ]
+                    last_u = getattr(responses[-1], "usage", None) if responses else None
+                    _last_input[session_id] = (
+                        int(getattr(last_u, "input_tokens", 0) or 0) or tokens_in
+                    )
         if mem:
             mem.remember(user_msg, "".join(parts))  # persist the exchange
         # Exactly one usage event per turn (all-zero in fake mode), before final.

@@ -610,6 +610,7 @@ class AgentApp(App):
         self._tok_out = 0
         self._tok_cache = 0
         self._ctx_pct = 0
+        self._ctx_in = 0
         self._busy = False
         self._turn_started = 0.0
         self._spin = 0
@@ -865,6 +866,7 @@ class AgentApp(App):
         or just-compacted context (they rebuild on the next turn's usage event)."""
         self._tok_in = self._tok_out = self._tok_cache = 0
         self._ctx_pct = 0
+        self._ctx_in = 0
         self._render_statusbar()
 
     def _compact(self) -> None:
@@ -945,7 +947,13 @@ class AgentApp(App):
         if not sessions.session_exists(arg):
             self._line(f"no such session: {arg} (see /sessions)", "dim red")
             return
+        # Resume restores the visible transcript only; in-process memory is
+        # always fresh, so drop the cached agent for the old id *and* for the
+        # resumed one — reattaching this process's stale history would
+        # contradict the transcript just replayed below.
+        adapter.reset_session(self.session_id, self._fake)
         self.session_id = arg
+        adapter.reset_session(self.session_id, self._fake)
         self._pending.clear()
         self._logview().remove_children()
         self._line(f"resumed session: {arg}", "dim")
@@ -1152,8 +1160,14 @@ class AgentApp(App):
                     self._tok_in += ev.tokens_in
                     self._tok_out += ev.tokens_out
                     self._tok_cache += ev.tokens_cache
+                    # Session totals keep accumulating (that is what you pay
+                    # for), but the context bar tracks the most recent call's
+                    # input — the live conversation size, which compaction
+                    # shrinks. Summing would only ever climb toward 100%.
+                    if ev.tokens_in:
+                        self._ctx_in = ev.tokens_in
                     model, _ = _model_provider(self._fake, self.model_override)
-                    self._ctx_pct = _context_pct(model, self._tok_in)
+                    self._ctx_pct = _context_pct(model, self._ctx_in)
                     self._render_statusbar()
                 elif ev.kind == "status":
                     self._line(f"• {ev.text}", "dim")
@@ -1206,6 +1220,19 @@ class AgentApp(App):
                     self._exit_code = 1
             if final_text:
                 sessions.log_turn(self.session_id, msg, final_text)
+            if self.once:
+                self.exit(return_code=self._exit_code)
+        except Exception as e:  # a failed turn must never take the app down
+            # Textual exits the app on an unhandled worker error, so anything
+            # escaping run_turn (a corrupt memory store, a transcript write
+            # that fails) is rendered like any other error instead. Cancellation
+            # is a BaseException and still propagates, so Esc keeps working.
+            if self._processing is not None:
+                self._processing.mark_error(str(e))
+                self._processing = None
+            else:
+                self._line(f"error  {e}", "bold red")
+            self._exit_code = 1
             if self.once:
                 self.exit(return_code=self._exit_code)
         finally:

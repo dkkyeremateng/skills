@@ -95,7 +95,6 @@ async def run_turn(
 ) -> AsyncIterator[AgentEvent]:
     """Run one crew turn: status/tool events, then exactly one final/error."""
     mem = get_memory()
-    recalled = mem.recall(user_msg) if mem else []
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
     starts: dict[str, float] = {}  # call_id -> monotonic start (duration fallback)
@@ -157,6 +156,9 @@ async def run_turn(
         for event_type, handler in handlers:
             crewai_event_bus.on(event_type)(handler)
         try:
+            # Inside the try: a corrupt memory store must surface as an error
+            # event like any other failure, never raise out of the generator.
+            recalled = mem.recall(user_msg) if mem else []
             crew = build_crew(fake=fake, model=model)
             if recalled:
                 emit(AgentEvent("status", f"recalled {len(recalled)} memory item(s)"))
