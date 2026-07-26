@@ -43,10 +43,18 @@ class LocalMemory implements Memory {
 
   recall(query: string, k = 3): string[] {
     if (!existsSync(this.file)) return [];
-    const facts = readFileSync(this.file, "utf8")
-      .split("\n")
-      .filter((l) => l.trim())
-      .map((l) => JSON.parse(l).text as string);
+    // Skip malformed lines (a truncated write, a hand-edited file) rather than
+    // letting one bad record break recall for every later turn.
+    const facts: string[] = [];
+    for (const line of readFileSync(this.file, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const text = (JSON.parse(line) as { text?: unknown }).text;
+        if (typeof text === "string" && text.trim()) facts.push(text);
+      } catch {
+        /* not JSON → ignore this record */
+      }
+    }
     const q = terms(query);
     return facts
       .map((t) => ({ t, score: [...terms(t)].filter((w) => q.has(w)).length }))

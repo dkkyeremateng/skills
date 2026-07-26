@@ -118,14 +118,17 @@ async def compact_session(
     if len(messages) <= keep_last + 1:
         return {"removed": 0, "kept": len(messages), "summary": ""}
 
-    # Cut at or after the target so the kept tail begins on a user message (or is
-    # empty) — never a bare ToolMessage that would dangle without its AI tool-call.
-    cut = len(messages) - keep_last
-    while cut < len(messages) and not isinstance(messages[cut], HumanMessage):
-        cut += 1
-    head, tail = messages[:cut], messages[cut:]
-    if not head:
+    # Cut on a user-message boundary so the kept tail always begins a turn --
+    # never a bare ToolMessage dangling without its AI tool-call. Prefer the
+    # boundary at or before the target (keeping a little more than keep_last);
+    # scanning forward instead can run past the end, which would compact the
+    # whole thread and drop the most recent turn entirely.
+    target = len(messages) - keep_last
+    starts = [i for i, m in enumerate(messages) if isinstance(m, HumanMessage) and i > 0]
+    cut = next((i for i in reversed(starts) if i <= target), None) or next(iter(starts), None)
+    if cut is None:  # only one turn in the thread — nothing safe to cut
         return {"removed": 0, "kept": len(messages), "summary": ""}
+    head, tail = messages[:cut], messages[cut:]
 
     # Fake mode has no model to summarize with; stub the recap so /compact is
     # exercised offline (tests, --fake).
@@ -375,9 +378,11 @@ async def run_turn(
     # Long-term memory (opt-in via MEMORY_BACKEND): recall relevant facts and
     # inject them into the prompt; remember the exchange after the answer.
     mem = get_memory()
-    recalled = mem.recall(user_msg) if mem else []
-    inputs = {"messages": [{"role": "user", "content": inject(recalled, user_msg)}]}
     try:
+        # Inside the try: a corrupt memory store must surface as an error event
+        # like any other failure, never raise out of the generator.
+        recalled = mem.recall(user_msg) if mem else []
+        inputs = {"messages": [{"role": "user", "content": inject(recalled, user_msg)}]}
         if recalled:
             yield AgentEvent("status", f"recalled {len(recalled)} memory item(s)")
         # Auto-compaction: if the previous turn's input reached the configured
@@ -405,6 +410,7 @@ async def run_turn(
         # the reasoning panel is exercised and the answer is read back below.
         parts: list[str] = []
         emitted_in = emitted_out = emitted_cache = 0  # live usage already yielded
+        last_call_in = 0  # input tokens of the most recent call = context size
         cb_ctx = (
             get_usage_metadata_callback()
             if get_usage_metadata_callback is not None
@@ -420,6 +426,11 @@ async def run_turn(
                     emitted_in += ev.tokens_in
                     emitted_out += ev.tokens_out
                     emitted_cache += ev.tokens_cache
+                    # The context is what the *last* call carried, not the sum
+                    # over the turn — a tool-using turn re-sends the whole
+                    # conversation on every step, so summing would overstate it
+                    # several times over.
+                    last_call_in = ev.tokens_in or last_call_in
                 yield ev
             if parts:
                 answer = "".join(parts)
@@ -434,9 +445,11 @@ async def run_turn(
             )
         if mem:
             mem.remember(user_msg, answer)  # persist the exchange for future turns
-        # Remember this turn's input size so the next turn can decide whether to
-        # auto-compact (see the pre-turn check above).
-        _last_input[session_id] = tokens_in
+        # Remember this turn's context size so the next turn can decide whether
+        # to auto-compact (see the pre-turn check above). Falls back to the
+        # turn total when the provider streamed no per-call usage — then there
+        # was a single call and the total *is* that call's input.
+        _last_input[session_id] = last_call_in or tokens_in
         # Reconcile: emit only the remainder beyond what streamed live, so the
         # per-call deltas plus this event sum to the authoritative callback total.
         # A provider that never streams per-call usage emits nothing above, so

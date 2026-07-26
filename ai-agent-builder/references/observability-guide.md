@@ -51,7 +51,7 @@ The shipped layer is vendor-neutral OTLP. Two framework-native options can compl
 - **LangGraph → LangSmith**: set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY=...` and LangChain auto-instruments the graph (richer LangGraph-specific detail than the generic span layer). Leave `AGENT_TRACING` unset to avoid double-tracing, or run both to compare.
 - **Microsoft Agent Framework / OpenAI**: both honor standard `OTEL_*` env and can emit their own model-call spans; the shipped layer adds the agent/tool-level spans on top.
 
-Pick one primary tracer per deploy to keep traces clean. When in doubt, the shipped OTLP layer is the portable default — byte-identical across the five Python scaffolds (bar `SERVICE_NAME`) and ported to `tracing.ts` in the TypeScript scaffold.
+Pick one primary tracer per deploy to keep traces clean. When in doubt, the shipped OTLP layer is the portable default — the same layer across all six Python scaffolds (differing only in `SERVICE_NAME`, the package name, and a comment) and ported to `tracing.ts` in the TypeScript scaffold.
 
 ## Cost tracking
 

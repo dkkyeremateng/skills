@@ -109,7 +109,7 @@ async def _headless(
     from .tracing import traced
 
     model = "scripted-fake" if fake else (os.environ.get("OPENAI_MODEL") or "gpt-4.1-mini")
-    final = ""
+    final: str | None = None
     tools: list[dict] = []  # ordered tool trajectory for --trace / trajectory eval
     usage = {"tokens_in": 0, "tokens_out": 0, "tokens_cache": 0, "cost_usd": None}
     async for ev in traced(
@@ -146,8 +146,12 @@ async def _headless(
         elif ev.kind == "error":
             print(f"error: {ev.text}", file=sys.stderr)
             return 1
-    if final:
-        sessions.log_turn(session_id, prompt, final)
+    if final is None:
+        # A stream that ends without a final event is a failure: exiting 0 with
+        # empty stdout would let CI (and the eval harness) score it as a pass.
+        print("error: stream ended without a final event", file=sys.stderr)
+        return 1
+    sessions.log_turn(session_id, prompt, final)
     if trace_path is not None:
         # Machine-readable trajectory for eval_type "trajectory" (evaluate.py).
         with open(trace_path, "w") as f:

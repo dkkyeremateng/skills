@@ -126,7 +126,9 @@ def cli(argv: list[str] | None = None) -> None:
             print(f"{s['name']:<28} {s['turns']} turns")
         raise SystemExit(0)
 
-    session = args.session or args.resume
+    # --resume first: --session defaults to "cli" (always truthy), so the other
+    # order would make --resume unreachable whenever both are on the line.
+    session = args.resume or args.session
     prompt = args.prompt if args.prompt is not None else args.query
     if prompt is not None:
         raise SystemExit(_headless(prompt, session, args.fake, args.think, args.trace))

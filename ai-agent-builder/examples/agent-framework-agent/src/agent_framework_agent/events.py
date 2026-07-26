@@ -5,10 +5,13 @@ def format_duration(seconds: float, *, precise: bool = True) -> str:
     """Human-readable elapsed time. Under a minute it stays in seconds
     (``"0.4s"``, or ``"3s"`` when ``precise=False`` for live tick timers); at 60s
     and over it switches to minutes + seconds (``"1m 05s"``, ``"2m 34s"``)."""
-    if seconds >= 60:
-        minutes, secs = divmod(int(seconds), 60)
+    # Round first, then pick the unit: 59.96s renders as "60.0s" at one decimal,
+    # so it has to roll over to "1m 00s" rather than print a 60-second second.
+    rounded = round(seconds, 1) if precise else float(int(seconds))
+    if rounded >= 60:
+        minutes, secs = divmod(int(rounded), 60)
         return f"{minutes}m {secs:02d}s"
-    return f"{seconds:.1f}s" if precise else f"{int(seconds)}s"
+    return f"{rounded:.1f}s" if precise else f"{int(rounded)}s"
 
 
 @dataclass

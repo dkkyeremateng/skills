@@ -20,7 +20,7 @@ Every scaffold under `examples/` ships this contract plus a generic harness in `
 | `eval/evaluate.py` | Generic runner + scorer (contains/regex/trajectory/llm_judge) — reuse as-is |
 | `eval/ci_gate.py` | Runs the dataset and exits non-zero if the mean score is below a floor — for CI |
 | `eval/dataset.jsonl` | **Agent-specific** queries + criteria — you MUST rewrite this per agent |
-| `eval/results.jsonl` | Appended results, one JSON object per run |
+| `eval/results.jsonl` | Appended results, one JSON object per run (created on first run) |
 | `.github/workflows/eval.yml` | Sample CI: offline plumbing gate on every PR + opt-in live quality gate |
 
 The runner passes each turn `--trace <tmpfile>`, so the agent writes its tool

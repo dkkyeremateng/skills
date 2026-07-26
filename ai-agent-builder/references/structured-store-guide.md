@@ -130,7 +130,7 @@ def collections() -> list[dict]:
     return [{"collection": r["collection"], "count": r["n"]} for r in rows]
 ```
 
-**When to graduate to typed tables.** The JSON table is right for a handful of collections queried by a key or a simple predicate. The moment you filter/aggregate by several fields (sums, ranges, joins across kinds), give each kind its **own table with real columns** and index the ones you query — same `db_path()`, `_connect()`, idempotent-upsert, and env-override pattern, just typed. Keep the natural-key upsert so re-ingest stays idempotent. (A worked example of the typed form — parser → per-kind tables → read-back tools, with idempotent import keyed by a natural id — ships in `examples/…` agents that import external files.)
+**When to graduate to typed tables.** The JSON table is right for a handful of collections queried by a key or a simple predicate. The moment you filter/aggregate by several fields (sums, ranges, joins across kinds), give each kind its **own table with real columns** and index the ones you query — same `db_path()`, `_connect()`, idempotent-upsert, and env-override pattern, just typed. Keep the natural-key upsert so re-ingest stays idempotent. (No scaffold under `examples/` ships a structured store — it is added only when the agent's requirements call for one, using the patterns in this guide.)
 
 ## Expose it as tools
 

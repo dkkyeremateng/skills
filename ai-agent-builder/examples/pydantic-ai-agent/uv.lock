@@ -1354,6 +1354,12 @@ tracing = [
     { name = "opentelemetry-sdk" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'tracing'", specifier = ">=1.27" },
@@ -1365,6 +1371,12 @@ requires-dist = [
     { name = "textual", specifier = ">=1.0" },
 ]
 provides-extras = ["dev", "tracing"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+]
 
 [[package]]
 name = "pydantic-ai-slim"

@@ -26,10 +26,17 @@ dependencies = [
 ├── .env.example              # OPENAI_API_KEY=
 ├── src/<pkg>/
 │   ├── __init__.py
-│   ├── state.py              # State schema
+│   ├── graph.py              # build_graph() -> compiled graph (+ State schema)
 │   ├── tools.py              # Tool functions
-│   ├── graph.py              # build_graph() -> compiled graph
+│   ├── adapter.py            # graph -> AgentEvent stream (run_turn)
+│   ├── events.py             # the AgentEvent contract
+│   ├── memory.py             # opt-in long-term memory (MEMORY_BACKEND)
+│   ├── sessions.py           # transcript persistence (list / resume)
+│   ├── pricing.py            # context windows + token cost
+│   ├── tracing.py            # env-gated OpenTelemetry layer
+│   ├── tui.py                # Textual console
 │   └── main.py               # interface entry (see interface-guide.md)
+├── eval/                     # dataset + runner + CI gate
 └── tests/test_smoke.py       # offline smoke test
 ```
 
@@ -64,6 +71,9 @@ print(result["messages"][-1].content)
 ```
 
 ## Pattern B — Custom StateGraph (branching, loops, multi-step workflows)
+
+The scaffold keeps its state schema in `graph.py`; split it into its own
+`state.py`, as below, once the schema grows domain fields of its own.
 
 ```python
 # src/<pkg>/state.py

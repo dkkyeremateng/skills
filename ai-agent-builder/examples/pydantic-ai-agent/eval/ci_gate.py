@@ -27,11 +27,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Gate CI on the eval mean score")
     parser.add_argument("--fake", action="store_true",
                         help="run the offline fake model (plumbing gate)")
-    parser.add_argument("--min-score", type=float,
-                        default=float(os.environ.get("EVAL_MIN_SCORE", "0.8")),
-                        help="minimum acceptable mean score (default 0.8)")
+    # Resolved after parsing, not as the default: reading EVAL_MIN_SCORE while
+    # the parser is built would let a malformed value raise ValueError before
+    # even --help could run.
+    parser.add_argument("--min-score", type=float, default=None,
+                        help="minimum acceptable mean score "
+                             "(default: $EVAL_MIN_SCORE, else 0.8)")
     parser.add_argument("--timeout", type=float, default=120.0)
     args = parser.parse_args()
+
+    if args.min_score is None:
+        floor = os.environ.get("EVAL_MIN_SCORE", "0.8")
+        try:
+            args.min_score = float(floor)
+        except ValueError:
+            print(f"EVAL_MIN_SCORE must be a number, got {floor!r}", file=sys.stderr)
+            return 2
 
     items = load_dataset(DATASET)
     if not items:

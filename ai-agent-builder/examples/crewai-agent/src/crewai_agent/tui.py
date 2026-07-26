@@ -615,6 +615,7 @@ class AgentApp(App):
         self._tok_out = 0
         self._tok_cache = 0
         self._ctx_pct = 0
+        self._ctx_in = 0
         self._busy = False
         self._turn_started = 0.0
         self._spin = 0
@@ -722,6 +723,7 @@ class AgentApp(App):
         status bar doesn't keep showing the previous conversation's totals."""
         self._tok_in = self._tok_out = self._tok_cache = 0
         self._ctx_pct = 0
+        self._ctx_in = 0
         self._render_statusbar()
 
     def _render_statusbar(self) -> None:
@@ -1131,8 +1133,14 @@ class AgentApp(App):
                     self._tok_in += ev.tokens_in
                     self._tok_out += ev.tokens_out
                     self._tok_cache += ev.tokens_cache
+                    # Session totals keep accumulating (that is what you pay
+                    # for), but the context bar tracks the most recent call's
+                    # input — the live conversation size, which compaction
+                    # shrinks. Summing would only ever climb toward 100%.
+                    if ev.tokens_in:
+                        self._ctx_in = ev.tokens_in
                     model, _ = _model_provider(self.fake, self.model_override)
-                    self._ctx_pct = _context_pct(model, self._tok_in)
+                    self._ctx_pct = _context_pct(model, self._ctx_in)
                     self._render_statusbar()
                 elif ev.kind == "tool_start":
                     self._stop_processing()
@@ -1181,6 +1189,19 @@ class AgentApp(App):
                     self._exit_code = 1
             if final_text:
                 sessions.log_turn(self.session_id, msg, final_text)
+            if self.once:
+                self.exit(return_code=self._exit_code)
+        except Exception as e:  # a failed turn must never take the app down
+            # Textual exits the app on an unhandled worker error, so anything
+            # escaping run_turn (a corrupt memory store, a transcript write
+            # that fails) is rendered like any other error instead. Cancellation
+            # is a BaseException and still propagates, so Esc keeps working.
+            if self._processing is not None:
+                self._processing.mark_error(str(e))
+                self._processing = None
+            else:
+                self._line(f"error  {e}", "bold red")
+            self._exit_code = 1
             if self.once:
                 self.exit(return_code=self._exit_code)
         finally:

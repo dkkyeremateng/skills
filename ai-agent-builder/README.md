@@ -105,6 +105,7 @@ ai-agent-builder/
 │   ├── evaluation-guide.md      # eval harness, scorers, CI gate
 │   ├── observability-guide.md   # tracing / token & cost tracking
 │   ├── memory-guide.md          # session vs long-term memory
+│   ├── structured-store-guide.md # queryable records (ingest → filter by field)
 │   ├── deployment-guide.md      # containerization & hosting
 │   └── checklist.md             # pre/post-code verification
 └── examples/                    # complete, tested scaffolds (the starting points)

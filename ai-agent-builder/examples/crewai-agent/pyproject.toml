@@ -6,7 +6,9 @@ build-backend = "hatchling.build"
 name = "crewai-agent"
 version = "0.1.0"
 description = "Two-agent sequential CrewAI crew (researcher + writer) with a Textual chat TUI"
-requires-python = ">=3.10"
+# CrewAI does not support 3.14 yet; pin the ceiling so a 3.14 interpreter fails
+# here with a clear message instead of deep in dependency resolution.
+requires-python = ">=3.10,<3.14"
 dependencies = [
     "crewai>=1.15,<2.0",
     "textual>=1.0",
@@ -23,6 +25,15 @@ dev = [
 tracing = [
     "opentelemetry-sdk>=1.27",
     "opentelemetry-exporter-otlp-proto-http>=1.27",
+]
+
+# Mirrors the dev extra as a PEP 735 group: uv installs the dev group by
+# default, so a bare `uv run pytest` works. The extra above stays for
+# `pip install -e '.[dev]'` (what CI uses).
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
 ]
 
 [project.scripts]

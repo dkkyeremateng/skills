@@ -43,7 +43,9 @@ export function buildModel(fake = false, model?: string): LanguageModel {
   const name = model || process.env.OPENAI_MODEL || "gpt-4.1-mini";
   const baseURL = process.env.OPENAI_API_BASE;
   const provider = createOpenAI({
-    apiKey: process.env.OPENAI_API_KEY || (baseURL ? "dummy" : ""),
+    // Leave it undefined when unset (not ""): the SDK then raises its own
+    // "missing API key" error instead of the provider returning a bare 401.
+    apiKey: process.env.OPENAI_API_KEY || (baseURL ? "dummy" : undefined),
     ...(baseURL ? { baseURL } : {}),
   });
   return provider(name);

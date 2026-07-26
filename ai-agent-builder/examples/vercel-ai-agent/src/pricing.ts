@@ -46,18 +46,29 @@ export function contextPct(model: string, tokensIn: number): number {
   return cap ? Math.min(100, Math.round((tokensIn / cap) * 100)) : 0;
 }
 
+function envRate(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const v = Number(raw);
+  return Number.isFinite(v) ? v : null;
+}
+
 function rates(model: string): [number, number] | null {
-  const ci = process.env.OPENAI_INPUT_COST_PER_1M;
-  const co = process.env.OPENAI_OUTPUT_COST_PER_1M;
-  if (ci && co) {
-    const a = Number(ci);
-    const b = Number(co);
-    if (!Number.isNaN(a) && !Number.isNaN(b)) return [a, b];
-  }
+  let table: [number, number] | null = null;
   for (const [name, r] of Object.entries(MODEL_PRICING)) {
-    if (model.startsWith(name)) return r;
+    if (model.startsWith(name)) {
+      table = r;
+      break;
+    }
   }
-  return null;
+  // Either override applies on its own; the missing side falls back to the table
+  // (and stays unpriced if the model is unknown, rather than guessing).
+  const ci = envRate(process.env.OPENAI_INPUT_COST_PER_1M);
+  const co = envRate(process.env.OPENAI_OUTPUT_COST_PER_1M);
+  if (ci === null && co === null) return table;
+  const input = ci ?? table?.[0];
+  const output = co ?? table?.[1];
+  if (input === undefined || output === undefined) return null;
+  return [input, output];
 }
 
 export function costUsd(model: string, tokIn: number, tokOut: number, tokCache = 0): number | null {

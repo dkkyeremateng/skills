@@ -324,6 +324,9 @@ async def test_tui_session_persistence_and_resume(tmp_path, monkeypatch):
         text = _log_text(app2)
         assert "alpha" in text  # saved session listed
 
+        # The first app's turn left a cached in-process agent for "alpha"...
+        assert [k for k in adapter._sessions if k[0] == "alpha"]
+
         await pilot.press("slash", *"resume", "space", *"alpha", "enter")
         await pilot.pause()
         assert app2.session_id == "alpha"  # switched to the resumed session
@@ -331,6 +334,9 @@ async def test_tui_session_persistence_and_resume(tmp_path, monkeypatch):
         text2 = "\n".join(lines)
         assert "replaying" in text2  # replay banner
         assert any("remember this" in ln for ln in lines)  # the past turn
+        # ...and resuming must drop it, for the abandoned id too: stale in-memory
+        # history would contradict the transcript just replayed.
+        assert not [k for k in adapter._sessions if k[0] in ("alpha", "beta")]
 
 
 # --- TUI console features: status bar, queue, cancel, collapse, modals, commands ---
@@ -344,6 +350,10 @@ def test_format_duration_switches_to_minutes_over_60s():
     assert format_duration(0.7) == "0.7s"
     assert format_duration(45.2) == "45.2s"
     assert format_duration(59.9) == "59.9s"
+    # Rounding happens before the unit is chosen, so a value that would render
+    # as "60.0s" rolls over instead of printing a 60-second second.
+    assert format_duration(59.94) == "59.9s"
+    assert format_duration(59.96) == "1m 00s"
     assert format_duration(60) == "1m 00s"
     assert format_duration(65.3) == "1m 05s"
     assert format_duration(154) == "2m 34s"
@@ -426,7 +436,9 @@ def test_context_pct_computes_and_falls_back():
         ("gpt-4o", 64_000, 50),          # 64k of a 128k window
         ("gpt-3.5-turbo", 16_385, 100),  # exactly full -> 100
         ("gpt-3.5-turbo", 40_000, 100),  # over full -> clamped to 100
-        ("o1-preview", 100_000, 50),     # o1 prefix -> 200k window
+        ("o1", 100_000, 50),             # o1 -> 200k window
+        ("o1-preview", 100_000, 78),     # ...but o1-preview/o1-mini are 128k,
+        ("o1-mini", 100_000, 78),        # and their entries beat the o1 prefix
         ("some-unknown-model", 64_000, 50),  # unknown -> 128k fallback
     ]
     for model, tokens_in, expected in cases:
@@ -475,6 +487,12 @@ def test_cost_helper_prices_known_and_env_override(monkeypatch):
     monkeypatch.setenv("OPENAI_INPUT_COST_PER_1M", "1.00")
     monkeypatch.setenv("OPENAI_OUTPUT_COST_PER_1M", "3.00")
     assert _cost("mystery-model", 1_000_000, 1_000_000) == 4.00
+    # Each side applies on its own: with only the input price overridden, a known
+    # model keeps the table's output price (1.00 in + 10.00 out for gpt-4o)...
+    monkeypatch.delenv("OPENAI_OUTPUT_COST_PER_1M")
+    assert _cost("gpt-4o", 1_000_000, 1_000_000) == 11.00
+    # ...but one override alone still can't price a model the table doesn't know.
+    assert _cost("mystery-model", 1_000_000, 1_000_000) is None
 
 
 def test_model_provider_fake_is_offline():
@@ -1207,3 +1225,40 @@ def test_memory_dir_expanduser(monkeypatch, tmp_path):
     assert mem is not None
     assert str(mem._file).startswith(str(tmp_path))
     assert "~" not in str(mem._file)
+
+
+def test_local_memory_recall_tolerates_corrupt_lines(monkeypatch, tmp_path):
+    """A truncated or malformed line in the store is skipped, not fatal.
+
+    Appends are unlocked, so an interrupted or interleaved write can leave a
+    broken line behind; recall must keep working or every later turn fails.
+    """
+    monkeypatch.setenv("MEMORY_BACKEND", "local")
+    monkeypatch.setenv("MEMORY_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_USER", "carol")
+    from agent_framework_agent.memory import get_memory
+
+    mem = get_memory()
+    mem.remember("My project is codenamed Falcon", "Noted.")
+    store = tmp_path / "carol.jsonl"
+    store.write_text(
+        store.read_text()
+        + '{"text": "truncated wri\n'      # invalid JSON
+        + '{"nottext": 1}\n'               # valid JSON, missing key
+        + '123\n'                           # valid JSON, not an object
+    )
+    assert any("Falcon" in h for h in mem.recall("what is my project codename?"))
+
+
+async def test_run_turn_survives_corrupt_memory_store(monkeypatch, tmp_path):
+    """A corrupt memory store must not raise out of run_turn: recall happens
+    inside the error boundary, so a turn still completes."""
+    monkeypatch.setenv("MEMORY_BACKEND", "local")
+    monkeypatch.setenv("MEMORY_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_USER", "dave")
+    (tmp_path / "dave.jsonl").write_text('{"text": "half a line\n')
+    from agent_framework_agent.adapter import run_turn
+
+    events = [ev async for ev in run_turn("hello", "sess-corrupt", fake=True)]
+    assert any(ev.kind == "final" for ev in events)
+    assert not any(ev.kind == "error" for ev in events)

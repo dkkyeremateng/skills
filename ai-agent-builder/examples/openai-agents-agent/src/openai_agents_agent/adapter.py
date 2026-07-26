@@ -14,6 +14,11 @@ Streaming model: ``Runner.run_streamed(agent, input)`` returns a result whose
 After the stream drains, the final answer is ``result.final_output`` and token
 usage is ``result.context_wrapper.usage``.
 
+Tool failures: the SDK's default ``failure_error_function`` swallows a tool
+exception into an ordinary ``tool_output`` item whose text is an error message,
+so ``_tool_ok`` classifies that text and the ``tool_end`` event reports
+``ok=False`` instead of a ✓.
+
 Memory: the SDK Agent is stateless. We keep the running input list per session
 (``result.to_input_list()`` after each turn) and feed it back on the next turn.
 
@@ -29,7 +34,13 @@ import json
 import os
 import time
 
-from agents import Agent, RawResponsesStreamEvent, Runner, RunItemStreamEvent
+from agents import (
+    Agent,
+    RawResponsesStreamEvent,
+    Runner,
+    RunItemStreamEvent,
+    default_tool_error_function,
+)
 from openai.types.responses import ResponseTextDeltaEvent
 
 from .agents import AGENT_NAME, build_agent, summarize_messages
@@ -119,14 +130,17 @@ async def compact_session(
     if not items or len(items) <= keep_last + 1:
         return {"removed": 0, "kept": len(items or []), "summary": ""}
 
-    # Cut at or after the target so the kept tail begins on a user message (or is
-    # empty) — never a bare tool/assistant item that would dangle without context.
-    cut = len(items) - keep_last
-    while cut < len(items) and not _is_user_item(items[cut]):
-        cut += 1
-    head, tail = items[:cut], items[cut:]
-    if not head:
+    # Cut on a user-message boundary so the kept tail always begins a turn --
+    # never a bare tool/assistant item dangling without context. Prefer the
+    # boundary at or before the target (keeping a little more than keep_last);
+    # scanning forward instead can run past the end, which would compact the
+    # whole thread and drop the most recent turn entirely.
+    target = len(items) - keep_last
+    starts = [i for i, it in enumerate(items) if _is_user_item(it) and i > 0]
+    cut = next((i for i in reversed(starts) if i <= target), None) or next(iter(starts), None)
+    if cut is None:  # only one turn in the thread — nothing safe to cut
         return {"removed": 0, "kept": len(items), "summary": ""}
+    head, tail = items[:cut], items[cut:]
 
     # Fake mode has no model to summarize with (the fake model returns a canned
     # reply); stub the recap so /compact is exercised offline (tests, --fake).
@@ -152,6 +166,33 @@ def _arg_snippet(arguments) -> str:
         return str(arguments)[:400]
 
 
+# A tool that raises never surfaces as an exception here: the SDK's default
+# failure_error_function turns it into an ordinary "tool_output" item whose text
+# is an error message, so a crashed tool would otherwise render with a ✓. Both of
+# the SDK's messages ("…while running the tool…", "…while parsing tool
+# arguments…") open with this stem; it is taken from the SDK's own formatter so a
+# reworded message can't silently turn failures back into successes.
+_TOOL_ERROR_STEM = default_tool_error_function(None, Exception("")).split(" while ")[0]
+
+
+def _tool_ok(output: str) -> bool:
+    """False when a tool_output is really the SDK's rendering of a failed call."""
+    return not output.lstrip().startswith(_TOOL_ERROR_STEM)
+
+
+def _reasoning_text(raw_item) -> str:
+    """The readable text of a reasoning item: reasoning models carry it in
+    ``summary[*].text``, and ``str()`` on the item would print a pydantic repr
+    (``id='rs_…' summary=[Summary(text='…')]``) instead. Falls back to ``str()``
+    for any shape without a usable summary."""
+    parts = [
+        text
+        for s in (getattr(raw_item, "summary", None) or [])
+        if (text := str(getattr(s, "text", "") or "").strip())
+    ]
+    return "\n\n".join(parts) if parts else str(raw_item or "")
+
+
 def _think_text(arguments) -> str:
     """Pull the ``thought`` out of a think-tool call's arguments (a JSON string,
     or already a dict), falling back to the raw text."""
@@ -174,7 +215,7 @@ async def run_turn(
     key = _agent_for(session_id, fake, model, think)
     agent = _sessions[key]
     mem = get_memory()
-    recalled = mem.recall(user_msg) if mem else []
+    recalled: list[str] = []
     parts: list[str] = []
     # call_id -> (tool name, start time, think thought or None)
     pending: dict[str, tuple[str, float, str | None]] = {}
@@ -184,6 +225,9 @@ async def run_turn(
             yield AgentEvent(
                 "reasoning", "Assessing the request before answering.", agent=AGENT_NAME
             )
+        # Inside the try: a corrupt memory store must surface as an error event
+        # like any other failure, never raise out of the generator.
+        recalled = mem.recall(user_msg) if mem else []
         if recalled:
             yield AgentEvent("status", f"recalled {len(recalled)} memory item(s)")
         # Auto-compaction: if the previous turn's input reached the configured
@@ -247,18 +291,20 @@ async def run_turn(
                                 "reasoning", thought, agent=AGENT_NAME, duration=dt
                             )
                         continue
+                    output = str(getattr(ev.item, "output", ""))
+                    ok = _tool_ok(output)
                     yield AgentEvent(
                         "tool_end",
-                        f"{AGENT_NAME} · {name} ✓ ({format_duration(dt)})",
+                        f"{AGENT_NAME} · {name} {'✓' if ok else '✗'} ({format_duration(dt)})",
                         agent=AGENT_NAME,
                         tool=name,
-                        detail=str(getattr(ev.item, "output", ""))[:600],
+                        detail=output[:600],
                         duration=dt,
-                        ok=True,
+                        ok=ok,
                         call_id=cid,
                     )
                 elif ev.name == "reasoning_item_created" and think:
-                    text = str(getattr(ev.item, "raw_item", "") or "")
+                    text = _reasoning_text(getattr(ev.item, "raw_item", None))
                     if text:
                         yield AgentEvent("reasoning", text[:2000], agent=AGENT_NAME)
         _history[key] = result.to_input_list()  # persist conversation for the next turn
@@ -267,9 +313,13 @@ async def run_turn(
             tokens_in = int(u.input_tokens or 0)
             tokens_out = int(u.output_tokens or 0)
             tokens_cache = int(getattr(u.input_tokens_details, "cached_tokens", 0) or 0)
-        # Remember this turn's input size so the next turn can decide whether to
-        # auto-compact (see the pre-turn check above).
-        _last_input[session_id] = tokens_in
+        # Remember the context size so the next turn can decide whether to
+        # auto-compact (see the pre-turn check above). The run's usage is
+        # cumulative — a tool-using turn re-sends the whole conversation each
+        # step — so only the last response's input reflects the live context.
+        raw = getattr(result, "raw_responses", None) or []
+        last_u = getattr(raw[-1], "usage", None) if raw else None
+        _last_input[session_id] = int(getattr(last_u, "input_tokens", 0) or 0) or tokens_in
         answer = "".join(parts) or str(result.final_output or "")
         if mem:
             mem.remember(user_msg, answer)  # persist the exchange

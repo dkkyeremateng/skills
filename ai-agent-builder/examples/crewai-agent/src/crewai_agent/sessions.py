@@ -15,21 +15,31 @@ state across kickoffs with memory disabled).
 from __future__ import annotations
 
 import json
+import re
 import os
 import time
 from pathlib import Path
 
 
+ENV_VAR = "CREWAI_AGENT_SESSIONS_DIR"
+
+
 def store_dir() -> Path:
     """Root under which per-session transcripts live (env-overridable)."""
     return Path(
-        os.environ.get("CREWAI_AGENT_SESSIONS_DIR")
+        os.environ.get(ENV_VAR)
         or Path.home() / f".{__package__.replace('_', '-')}" / "sessions"
     )
 
 
+def _safe_id(session_id: str) -> str:
+    """A session id becomes a filename and is user input (``--session``,
+    ``/resume``), so keep it inside the store dir: no separators, no traversal."""
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", session_id).strip(".") or "session"
+
+
 def _session_file(session_id: str) -> Path:
-    return store_dir() / f"{session_id}.jsonl"
+    return store_dir() / f"{_safe_id(session_id)}.jsonl"
 
 
 def log_turn(session_id: str, query: str, answer: str) -> None:

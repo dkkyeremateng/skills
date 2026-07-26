@@ -11,7 +11,7 @@ The Vercel AI SDK (`ai`) is the most widely adopted TypeScript AI SDK: model-agn
 {
   "type": "module",
   "dependencies": { "ai": "^7", "@ai-sdk/openai": "^4", "zod": "^4", "dotenv": "^17" },
-  "devDependencies": { "typescript": "^5", "tsx": "^4", "vitest": "^4", "@types/node": "^22" }
+  "devDependencies": { "typescript": "^7", "tsx": "^4", "vitest": "^4", "@types/node": "^26" }
 }
 ```
 

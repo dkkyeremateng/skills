@@ -446,6 +446,12 @@ tracing = [
     { name = "opentelemetry-sdk" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "langchain", specifier = ">=1.0,<2.0" },
@@ -459,6 +465,12 @@ requires-dist = [
     { name = "textual", specifier = ">=1.0" },
 ]
 provides-extras = ["dev", "tracing"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8" },
+    { name = "pytest-asyncio", specifier = ">=0.24" },
+]
 
 [[package]]
 name = "langgraph-checkpoint"

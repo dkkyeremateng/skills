@@ -7,10 +7,23 @@
  */
 import { loadDataset, runAll } from "./evaluate.js";
 
+// Resolve the floor, refusing anything that would turn into NaN — `mean >= NaN`
+// is always false, so a typo'd flag would silently fail every run.
+function resolveMinScore(argv: string[]): number {
+  const flagIdx = argv.indexOf("--min-score");
+  const [source, raw] =
+    flagIdx >= 0 ? ["--min-score", argv[flagIdx + 1]] : ["EVAL_MIN_SCORE", process.env.EVAL_MIN_SCORE ?? "0.8"];
+  const value = raw === undefined || raw.trim() === "" ? Number.NaN : Number(raw);
+  if (!Number.isFinite(value)) {
+    console.error(`${source} needs a number (got ${raw === undefined ? "no value" : JSON.stringify(raw)})`);
+    process.exit(2);
+  }
+  return value;
+}
+
 async function main() {
   const fake = process.argv.includes("--fake");
-  const flagIdx = process.argv.indexOf("--min-score");
-  const minScore = flagIdx >= 0 ? Number(process.argv[flagIdx + 1]) : Number(process.env.EVAL_MIN_SCORE ?? "0.8");
+  const minScore = resolveMinScore(process.argv);
   const items = loadDataset();
   if (items.length === 0) {
     console.error("dataset is empty");

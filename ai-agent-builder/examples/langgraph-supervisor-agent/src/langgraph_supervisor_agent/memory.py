@@ -60,11 +60,18 @@ class LocalMemory:
     def recall(self, query: str, k: int = 3) -> list[str]:
         if not self._file.exists():
             return []
-        facts = [
-            json.loads(line)["text"]
-            for line in self._file.read_text().splitlines()
-            if line.strip()
-        ]
+        facts: list[str] = []
+        for line in self._file.read_text().splitlines():
+            if not line.strip():
+                continue
+            try:
+                # One truncated or interleaved write (appends are unlocked)
+                # must not make every later turn fail.
+                text = json.loads(line)["text"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            if isinstance(text, str):
+                facts.append(text)
         q = _terms(query)
         scored = sorted(facts, key=lambda t: len(q & _terms(t)), reverse=True)
         return [t for t in scored if q & _terms(t)][:k]
