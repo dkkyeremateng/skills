@@ -25,6 +25,15 @@ tracing = [
     "opentelemetry-exporter-otlp-proto-http>=1.27",
 ]
 
+# Mirrors the dev extra as a PEP 735 group: uv installs the dev group by
+# default, so a bare `uv run pytest` works. The extra above stays for
+# `pip install -e '.[dev]'` (what CI uses).
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+]
+
 [project.scripts]
 openai-agents-agent = "openai_agents_agent.main:cli"
 
