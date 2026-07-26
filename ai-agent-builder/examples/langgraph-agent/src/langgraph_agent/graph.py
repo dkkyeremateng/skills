@@ -74,6 +74,11 @@ def _make_llm(model: str | None = None):
         model=model or os.environ.get("OPENAI_MODEL") or "gpt-4.1-mini",
         base_url=base_url,
         api_key=SecretStr(api_key) if api_key else None,
+        # langchain-openai only auto-enables usage on streamed chunks for the
+        # default OpenAI base URL, so without this every token/cost figure is
+        # zero against a proxy or local server (and auto-compaction, which keys
+        # off input tokens, never fires).
+        stream_usage=True,
     )
 
 

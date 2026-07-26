@@ -71,7 +71,11 @@ def build_agent(fake: bool = False, model: str | None = None, think: bool = True
         the_model = _real_model(model)
     tools = [*TOOLS, think_tool] if think else TOOLS
     instructions = INSTRUCTIONS + _THINK_GUIDANCE if think else INSTRUCTIONS
-    return Agent(the_model, name=AGENT_NAME, system_prompt=instructions, tools=tools)
+    # `instructions=`, not `system_prompt=`: a system prompt is baked into the
+    # first request of the stored history, and pydantic-ai only re-adds one when
+    # the history is empty — so /compact (which rewrites that first message)
+    # would strip it permanently. Instructions are re-applied every request.
+    return Agent(the_model, name=AGENT_NAME, instructions=instructions, tools=tools)
 
 
 # Instruction for the standalone summarizer used by /compact. It condenses the
