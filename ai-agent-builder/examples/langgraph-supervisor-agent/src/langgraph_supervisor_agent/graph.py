@@ -40,11 +40,24 @@ def _route(state: TeamState) -> str:
     return state.get("next", "done")
 
 
+def _current_turn(messages: list) -> list:
+    """The messages from the latest user message onward.
+
+    The thread is checkpointed, so routing decisions must look at the turn in
+    progress only — scanning the whole history would see the previous turn's
+    work and skip straight to "done".
+    """
+    for i in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[i], HumanMessage):
+            return messages[i:]
+    return messages
+
+
 # ---- fake (offline) team -------------------------------------------------
 
 def _fake_team(think: bool = True):
     def supervisor(state: TeamState):
-        msgs = state["messages"]
+        msgs = _current_turn(state["messages"])
         has_research = any("[researcher]" in getattr(m, "content", "") for m in msgs)
         has_writing = any("[writer]" in getattr(m, "content", "") for m in msgs)
         nxt = "researcher" if not has_research else ("writer" if not has_writing else "done")
@@ -97,6 +110,11 @@ def _real_team(model: str | None = None):
         model=model or os.environ.get("OPENAI_MODEL") or "gpt-4.1-mini",
         base_url=base_url,
         api_key=SecretStr(api_key) if api_key else None,
+        # langchain-openai only auto-enables usage on streamed chunks for the
+        # default OpenAI base URL, so without this every token/cost figure is
+        # zero against a proxy or local server (and auto-compaction, which keys
+        # off input tokens, never fires).
+        stream_usage=True,
     )
 
     class Route(BaseModel):
@@ -141,6 +159,11 @@ def _make_llm(model: str | None = None):
         model=model or os.environ.get("OPENAI_MODEL") or "gpt-4.1-mini",
         base_url=base_url,
         api_key=SecretStr(api_key) if api_key else None,
+        # langchain-openai only auto-enables usage on streamed chunks for the
+        # default OpenAI base URL, so without this every token/cost figure is
+        # zero against a proxy or local server (and auto-compaction, which keys
+        # off input tokens, never fires).
+        stream_usage=True,
     )
 
 

@@ -13,6 +13,11 @@ Per node:
 
 The final answer is the **writer's** message (the last message is the
 supervisor routing to "done", not the answer). Usage is summed across the turn.
+
+The specialists are compiled subgraphs, so an ``updates`` payload carries the
+node's *whole* state, not just what it added. Messages are therefore de-duped
+by id against everything already seen (including the thread's prior turns), or
+the answer would come out as a concatenation of the transcript.
 """
 
 import contextlib
@@ -20,7 +25,7 @@ import os
 import time
 from typing import Any
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 try:
     from langchain_core.callbacks import get_usage_metadata_callback
@@ -108,14 +113,17 @@ async def compact_session(
     if len(messages) <= keep_last + 1:
         return {"removed": 0, "kept": len(messages), "summary": ""}
 
-    # Cut at or after the target so the kept tail begins on a user message (or is
-    # empty) — never a bare ToolMessage that would dangle without its AI tool-call.
-    cut = len(messages) - keep_last
-    while cut < len(messages) and not isinstance(messages[cut], HumanMessage):
-        cut += 1
-    head, tail = messages[:cut], messages[cut:]
-    if not head:
+    # Cut on a user-message boundary so the kept tail always begins a turn --
+    # never a bare ToolMessage dangling without its AI tool-call. Prefer the
+    # boundary at or before the target (keeping a little more than keep_last);
+    # scanning forward instead can run past the end, which would compact the
+    # whole thread and drop the most recent turn entirely.
+    target = len(messages) - keep_last
+    starts = [i for i, m in enumerate(messages) if isinstance(m, HumanMessage) and i > 0]
+    cut = next((i for i in reversed(starts) if i <= target), None) or next(iter(starts), None)
+    if cut is None:  # only one turn in the thread — nothing safe to cut
         return {"removed": 0, "kept": len(messages), "summary": ""}
+    head, tail = messages[:cut], messages[cut:]
 
     if fake:
         summary = f"[compacted {len(head)} earlier message(s)]"
@@ -151,6 +159,39 @@ def _messages_of(payload) -> list:
     return payload.get("messages", []) if isinstance(payload, dict) else []
 
 
+def _fresh(messages: list, seen: set[str]) -> list:
+    """Messages not yet emitted this turn, marking them seen as it goes.
+
+    A specialist node is a compiled subgraph, so its payload repeats the whole
+    conversation; only genuinely new messages should become events. The user's
+    own message is never echoed back as agent output.
+    """
+    out = []
+    for msg in messages:
+        mid = getattr(msg, "id", None)
+        if mid is not None:
+            if mid in seen:
+                continue
+            seen.add(mid)
+        if isinstance(msg, HumanMessage):
+            continue
+        out.append(msg)
+    return out
+
+
+def _answer_from(messages: list) -> str:
+    """Last substantive agent message — the supervisor's routing lines and bare
+    tool-call messages are not the answer."""
+    for msg in reversed(messages):
+        if not isinstance(msg, AIMessage) or getattr(msg, "tool_calls", None):
+            continue
+        content = str(getattr(msg, "content", "") or "")
+        if content.startswith("[supervisor]") or not content.strip():
+            continue
+        return _strip_tag(content)
+    return ""
+
+
 async def run_turn(
     user_msg: str,
     session_id: str,
@@ -162,11 +203,14 @@ async def run_turn(
     streamed answer, then exactly one ``usage`` and one ``final`` (or ``error``)."""
     config = {"configurable": {"thread_id": session_id}}
     mem = get_memory()
-    recalled = mem.recall(user_msg) if mem else []
-    inputs = {"messages": [{"role": "user", "content": inject(recalled, user_msg)}]}
     pending: dict[str, tuple[str, float]] = {}  # tool_call_id -> (name, start)
     answer_parts: list[str] = []
+    last_call_in = 0  # input tokens of the most recent call = context size
     try:
+        # Inside the try: a corrupt memory store must surface as an error event
+        # like any other failure, never raise out of the generator.
+        recalled = mem.recall(user_msg) if mem else []
+        inputs = {"messages": [{"role": "user", "content": inject(recalled, user_msg)}]}
         graph = _graph_for(session_id, fake, model, think)
         if recalled:
             yield AgentEvent("status", f"recalled {len(recalled)} memory item(s)")
@@ -188,11 +232,28 @@ async def run_turn(
             if get_usage_metadata_callback is not None
             else contextlib.nullcontext()
         )
+        # Everything already in the thread: a subgraph node replays its whole
+        # state, so without this the prior turns' messages (and tool panels)
+        # would be re-emitted on every turn.
+        prior = await graph.aget_state(config)
+        seen: set[str] = {
+            mid
+            for m in (prior.values or {}).get("messages", [])
+            if (mid := getattr(m, "id", None)) is not None
+        }
         with cb_ctx as cb:
             async for update in graph.astream(inputs, config, stream_mode="updates"):
                 for node, payload in update.items():
                     depth = _DEPTH.get(node, 1)
-                    for msg in _messages_of(payload):
+                    fresh = _fresh(_messages_of(payload), seen)
+                    for msg in fresh:
+                        # Each AIMessage reports the input size of the call that
+                        # produced it; the last one is the live context. Summing
+                        # across a delegating turn (every specialist re-sends the
+                        # thread) would overstate it several times over.
+                        um = getattr(msg, "usage_metadata", None) or {}
+                        last_call_in = int(um.get("input_tokens", 0) or 0) or last_call_in
+                    for msg in fresh:
                         if isinstance(msg, ToolMessage):
                             name, started = pending.pop(msg.tool_call_id, (msg.name or "tool", time.monotonic()))
                             dt = time.monotonic() - started
@@ -227,19 +288,23 @@ async def run_turn(
                                 yield AgentEvent("reasoning", text, agent=node, depth=depth)
                     # Reasoning from a node's message additional_kwargs (routing rationale).
                     if think:
-                        for msg in _messages_of(payload):
+                        for msg in fresh:
                             rc = (getattr(msg, "additional_kwargs", None) or {}).get("reasoning_content")
                             if rc:
                                 yield AgentEvent("reasoning", rc, agent=node, depth=_DEPTH.get(node, 1))
             tokens_in, tokens_out, tokens_cache = _sum_usage(getattr(cb, "usage_metadata", None))
         if not answer_parts:
-            # Real mode may not tag the writer's message; fall back to graph state.
+            # The writer never ran (e.g. the supervisor routed straight to
+            # "done"), so recover the last real agent message — never the
+            # supervisor's own "route -> done" line.
             state = await graph.aget_state(config)
-            answer_parts.append(_strip_tag(str(state.values["messages"][-1].content)))
+            answer_parts.append(_answer_from((state.values or {}).get("messages", [])))
         answer = "".join(answer_parts)
         if mem:
             mem.remember(user_msg, answer)  # persist the exchange
-        _last_input[session_id] = tokens_in
+        # Context size for the next turn's auto-compact check — the last call's
+        # input, falling back to the turn total when no per-call usage arrived.
+        _last_input[session_id] = last_call_in or tokens_in
         yield AgentEvent("usage", "", tokens_in=tokens_in, tokens_out=tokens_out, tokens_cache=tokens_cache)
         yield AgentEvent("final", answer)
     except Exception as e:  # surface as an event, never raise into the UI
