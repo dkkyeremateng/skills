@@ -23,6 +23,10 @@ function enabled(): boolean {
 }
 
 let tracerPromise: Promise<any> | null = null;
+// The provider we registered, kept so the process can flush before it exits —
+// BatchSpanProcessor buffers for seconds, so without an explicit shutdown a
+// short CLI run exports nothing.
+let provider: any = null;
 
 async function getTracer(): Promise<any> {
   if (tracerPromise) return tracerPromise;
@@ -35,15 +39,41 @@ async function getTracer(): Promise<any> {
       const api = await import(apiSpec);
       const node = await import(nodeSpec);
       const otlp = await import(otlpSpec);
-      const provider = new node.NodeTracerProvider();
-      provider.addSpanProcessor(new node.BatchSpanProcessor(new otlp.OTLPTraceExporter()));
+      // sdk-trace-node 2.x dropped `addSpanProcessor`; processors are constructor args.
+      provider = new node.NodeTracerProvider({
+        spanProcessors: [new node.BatchSpanProcessor(new otlp.OTLPTraceExporter())],
+      });
       provider.register();
       return api.trace.getTracer(SERVICE_NAME);
-    } catch {
-      return null; // packages not installed → stay a no-op
+    } catch (e) {
+      // Tracing was explicitly asked for, so say why it is off instead of
+      // silently degrading to a no-op (packages missing, bad endpoint, …).
+      provider = null;
+      process.stderr.write(
+        `warning: tracing disabled — ${e instanceof Error ? e.message : String(e)}\n` +
+          "  install the tracing extra: npm i @opentelemetry/api @opentelemetry/sdk-trace-node @opentelemetry/exporter-trace-otlp-http\n",
+      );
+      return null;
     }
   })();
   return tracerPromise;
+}
+
+/**
+ * Flush and shut down the tracer provider, if one was ever created. Safe to call
+ * unconditionally (a no-op when tracing never started); every exit path awaits
+ * it so buffered spans actually reach the collector.
+ */
+export async function shutdownTracing(): Promise<void> {
+  if (!provider) return;
+  const p = provider;
+  provider = null;
+  try {
+    await p.forceFlush?.();
+    await p.shutdown?.();
+  } catch {
+    /* best-effort: never fail a run because the collector is unreachable */
+  }
 }
 
 export interface TraceCtx {

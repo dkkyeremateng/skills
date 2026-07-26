@@ -7,7 +7,7 @@ answer) turns kept under the home dir. That record lets a session be listed
 (``/resume NAME``, ``--resume NAME``).
 
 Store location: ``~/.<package-name>/sessions/<session_id>.jsonl``. Set
-``LANGGRAPH_AGENT_SESSIONS_DIR`` to redirect it (tests point it at a temp dir
+``LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR`` to redirect it (tests point it at a temp dir
 so they never touch the real home). Note: replaying a transcript restores the
 *visible* conversation, not the model's in-process memory — the graph's
 MemorySaver is always fresh per process.
@@ -16,21 +16,31 @@ MemorySaver is always fresh per process.
 from __future__ import annotations
 
 import json
+import re
 import os
 import time
 from pathlib import Path
 
 
+ENV_VAR = "LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR"
+
+
 def store_dir() -> Path:
     """Directory holding every session transcript (created on first write)."""
     return Path(
-        os.environ.get("LANGGRAPH_AGENT_SESSIONS_DIR")
+        os.environ.get(ENV_VAR)
         or Path.home() / f".{__package__.replace('_', '-')}" / "sessions"
     )
 
 
+def _safe_id(session_id: str) -> str:
+    """A session id becomes a filename and is user input (``--session``,
+    ``/resume``), so keep it inside the store dir: no separators, no traversal."""
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", session_id).strip(".") or "session"
+
+
 def _transcript_path(session_id: str) -> Path:
-    return store_dir() / f"{session_id}.jsonl"
+    return store_dir() / f"{_safe_id(session_id)}.jsonl"
 
 
 def log_turn(session_id: str, query: str, answer: str) -> None:

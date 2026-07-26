@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * Entry point.
  *   vercel-ai-agent                     -> interactive streaming REPL
@@ -17,7 +18,7 @@ import { modelName } from "./agent.js";
 import { compactSession, runTurn } from "./adapter.js";
 import { costUsd } from "./pricing.js";
 import { listSessions, logTurn } from "./sessions.js";
-import { traced } from "./tracing.js";
+import { shutdownTracing, traced } from "./tracing.js";
 
 interface CliOpts {
   fake: boolean;
@@ -69,17 +70,31 @@ async function repl(session: string, o: CliOpts): Promise<void> {
     `vercel-ai-agent — ${o.fake ? "offline fake" : model}. Type a message, /compact, or /quit.\n`,
   );
   for (;;) {
-    const line = (await rl.question("❯ ")).trim();
+    let line: string;
+    try {
+      line = (await rl.question("❯ ")).trim();
+    } catch {
+      // stdin reached EOF (Ctrl+D, or a piped/closed stdin): leave quietly.
+      process.stdout.write("\n");
+      break;
+    }
     if (!line) continue;
     if (line === "/quit" || line === "/exit") break;
     if (line === "/compact") {
       // Summarize older turns and rewrite the session so the running context shrinks.
-      const res = await compactSession(session, { fake: o.fake, model: o.model });
-      process.stdout.write(
-        res.removed === 0
-          ? "\x1b[2mnothing to compact yet — not enough history\x1b[0m\n"
-          : `\x1b[2mcompacted ${res.removed} message(s) → kept ${res.kept}\x1b[0m\n`,
-      );
+      // The summarizer is a live model call, so a failure must not kill the REPL.
+      try {
+        const res = await compactSession(session, { fake: o.fake, model: o.model });
+        process.stdout.write(
+          res.removed === 0
+            ? "\x1b[2mnothing to compact yet — not enough history\x1b[0m\n"
+            : `\x1b[2mcompacted ${res.removed} message(s) → kept ${res.kept}\x1b[0m\n`,
+        );
+      } catch (e) {
+        process.stdout.write(
+          `\x1b[31mcompact failed: ${e instanceof Error ? e.message : String(e)}\x1b[0m\n`,
+        );
+      }
       continue;
     }
     let wrote = false;
@@ -131,13 +146,22 @@ async function main(): Promise<void> {
   }
   const session = values.resume ?? values.session ?? "cli";
   const o: CliOpts = { fake: values.fake ?? false, model: values.model, think: !values["no-thinking"] };
-  if (values.prompt !== undefined) {
-    process.exit(await headless(values.prompt, session, o, values.trace));
+  try {
+    if (values.prompt !== undefined) {
+      // Set the code and return rather than process.exit(): exit does not flush
+      // pending async stdout writes, which truncates piped output (the eval
+      // harness reads the answer over a pipe).
+      process.exitCode = await headless(values.prompt, session, o, values.trace);
+      return;
+    }
+    await repl(session, o);
+  } finally {
+    // BatchSpanProcessor buffers; flush before the process is allowed to end.
+    await shutdownTracing();
   }
-  await repl(session, o);
 }
 
 main().catch((e) => {
   process.stderr.write(`fatal: ${e instanceof Error ? e.message : String(e)}\n`);
-  process.exit(1);
+  process.exitCode = 1;
 });
