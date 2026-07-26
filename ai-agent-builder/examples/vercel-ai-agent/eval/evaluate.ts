@@ -39,10 +39,34 @@ interface Item {
 }
 
 export function loadDataset(path = DATASET): Item[] {
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .filter((l) => l.trim())
-    .map((l) => JSON.parse(l));
+  const items: Item[] = [];
+  let lineNo = 0;
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    lineNo++;
+    if (!line.trim()) continue;
+    try {
+      items.push(JSON.parse(line) as Item);
+    } catch {
+      // One malformed line must not abort the whole run (and the CI gate with it).
+      console.error(`skipping malformed dataset line ${lineNo} in ${path}`);
+    }
+  }
+  return items;
+}
+
+/** A missing pattern scores 0 (never a silent auto-pass via RegExp("")), and an
+ *  invalid pattern is reported and scored 0 instead of throwing the run away. */
+function matchesPattern(pattern: string | undefined, text: string): boolean {
+  if (!pattern) {
+    console.error("regex criterion has no `pattern` — scoring 0");
+    return false;
+  }
+  try {
+    return new RegExp(pattern).test(text);
+  } catch (e) {
+    console.error(`invalid regex ${JSON.stringify(pattern)} — scoring 0 (${e instanceof Error ? e.message : e})`);
+    return false;
+  }
 }
 
 function orderedSubsequence(expected: string[], actual: string[]): boolean {
@@ -85,7 +109,7 @@ async function score(item: Item, stdout: string, tools: { name: string }[], fake
     const hit =
       t === "contains"
         ? stdout.toLowerCase().includes((c.answer ?? "").toLowerCase())
-        : new RegExp(c.pattern ?? "").test(stdout);
+        : matchesPattern(c.pattern, stdout);
     if (hit) got += c.weight ?? 1;
   }
   return got / total;
@@ -100,7 +124,10 @@ async function runItem(item: Item, fake: boolean, timeoutMs: number): Promise<{ 
   let stdout = "";
   let ok = true;
   try {
-    const r = await execFileAsync("npx", args, { timeout: timeoutMs, env: process.env });
+    // Scope the transcript to this item's temp dir: the harness must not write to
+    // (or resume context from) the developer's real ~/.vercel-ai-agent sessions.
+    const env = { ...process.env, VERCEL_AI_SESSIONS_DIR: join(dir, "sessions") };
+    const r = await execFileAsync("npx", args, { timeout: timeoutMs, env });
     stdout = r.stdout;
   } catch {
     ok = false;

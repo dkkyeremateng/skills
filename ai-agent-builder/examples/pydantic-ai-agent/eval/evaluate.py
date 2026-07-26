@@ -21,6 +21,12 @@ answer and a --trace JSON file for the tool trajectory), scores it, appends a
 result line to eval/results.jsonl, and prints a summary. Importable: ci_gate.py
 calls run_all() to fail CI on a score regression.
 
+Each subprocess is isolated (see _item_env): its session transcript goes to a
+temp dir instead of the user's real session store, and long-term memory is off
+so one item's answer can't be recalled while scoring a later one. A single item
+never aborts the run — a timeout or a scoring error scores 0.0 and the run
+continues.
+
 Usage:
     python eval/evaluate.py            # real model (needs API config)
     python eval/evaluate.py --fake     # offline deterministic model
@@ -35,6 +41,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from importlib import import_module
 from pathlib import Path
 
 PKG = "pydantic_ai_agent"
@@ -81,7 +88,13 @@ def _llm_judge(query: str, output: str, criteria: list[dict], fake: bool) -> flo
         f"Rate 0.0-1.0 how well the output satisfies ALL of these criteria:\n"
         f"{wants}\n\nReturn ONLY a float between 0.0 and 1.0."
     )
-    client = OpenAI()  # reads OPENAI_API_KEY / OPENAI_BASE_URL from env
+    # Honor the same OpenAI-compatible contract as the agent under test
+    # (OPENAI_API_BASE, key defaulting to "dummy" for keyless local servers),
+    # so a local/proxy setup judges against that endpoint instead of silently
+    # falling back to api.openai.com.
+    base_url = os.environ.get("OPENAI_API_BASE") or None
+    api_key = os.environ.get("OPENAI_API_KEY") or ("dummy" if base_url else None)
+    client = OpenAI(base_url=base_url, api_key=api_key)
     model = os.environ.get("EVAL_JUDGE_MODEL", "gpt-4.1")
     resp = client.chat.completions.create(
         model=model,
@@ -122,6 +135,30 @@ def score(item: dict, stdout: str, tools: list[dict], fake: bool) -> float:
     return got / total
 
 
+def _item_env(sessions_dir: str) -> dict[str, str]:
+    """Environment for one agent subprocess: the current one, but isolated.
+
+    Sessions go to ``sessions_dir`` — otherwise ``--session eval`` appends to the
+    user's real ~/.<agent>/sessions/eval.jsonl on every run. Long-term memory is
+    disabled ("" reads as no backend) so an inherited MEMORY_BACKEND can't recall
+    an earlier item's answer while a later one is being scored.
+    """
+    env = os.environ.copy()
+    env[import_module(f"{PKG}.sessions").ENV_VAR] = sessions_dir
+    env["MEMORY_BACKEND"] = ""
+    return env
+
+
+def _result(item: dict, value: float, elapsed: float) -> dict:
+    return {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "query": item["query"],
+        "eval_type": item["eval_type"],
+        "score": round(value, 4),
+        "time_taken": round(elapsed, 3),
+    }
+
+
 def run_item(item: dict, fake: bool, timeout: float) -> dict:
     with tempfile.NamedTemporaryFile("r", suffix=".json", delete=False) as tf:
         trace_path = tf.name
@@ -131,28 +168,34 @@ def run_item(item: dict, fake: bool, timeout: float) -> dict:
         if fake:
             cmd.append("--fake")
         start = time.perf_counter()
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        elapsed = time.perf_counter() - start
+        with tempfile.TemporaryDirectory(prefix="eval-sessions-") as sessions_dir:
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True,
+                                      timeout=timeout, env=_item_env(sessions_dir))
+            except subprocess.TimeoutExpired:
+                # One hung item scores 0 and the run carries on; aborting the
+                # whole eval (and the CI gate) on it would hide every other score.
+                elapsed = time.perf_counter() - start
+                print(f"  (timed out after {timeout:g}s; scoring 0.0)", file=sys.stderr)
+                return _result(item, 0.0, elapsed)
+            elapsed = time.perf_counter() - start
         tools: list[dict] = []
         try:
             with open(trace_path) as f:
                 tools = json.load(f).get("tools", [])
         except (OSError, json.JSONDecodeError):
             pass
-        value = (
-            0.0
-            if proc.returncode != 0
-            else score(item, proc.stdout, tools, fake)
-        )
+        if proc.returncode != 0:
+            value = 0.0
+        else:
+            try:
+                value = score(item, proc.stdout, tools, fake)
+            except Exception as e:  # noqa: BLE001 — judge/network/bad eval_type
+                print(f"  (scoring failed: {e}; scoring 0.0)", file=sys.stderr)
+                value = 0.0
     finally:
         Path(trace_path).unlink(missing_ok=True)
-    return {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "query": item["query"],
-        "eval_type": item["eval_type"],
-        "score": round(value, 4),
-        "time_taken": round(elapsed, 3),
-    }
+    return _result(item, value, elapsed)
 
 
 def run_all(items: list[dict], fake: bool, timeout: float, verbose: bool = True) -> list[dict]:
