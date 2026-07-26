@@ -30,12 +30,20 @@ Verified constraints (crewai 1.15):
 ├── .env.example                 # OPENAI_API_KEY=, SERPER_API_KEY=
 ├── src/<pkg>/
 │   ├── __init__.py
-│   ├── agents.py                # Agent definitions
-│   ├── tasks.py                 # Task definitions
-│   ├── crew.py                  # build_crew() -> Crew
+│   ├── crew.py                  # build_crew() -> Crew (agents + tasks live here)
 │   ├── tools.py                 # custom tools
+│   ├── adapter.py               # crew events -> AgentEvent stream (run_turn)
+│   ├── events.py                # the AgentEvent contract
+│   ├── memory.py                # opt-in long-term memory (MEMORY_BACKEND)
+│   ├── sessions.py              # transcript persistence (list / resume)
+│   ├── pricing.py               # context windows + token cost
+│   ├── tracing.py               # env-gated OpenTelemetry layer
+│   ├── tui.py                   # Textual console
 │   └── main.py                  # interface entry (see interface-guide.md)
+├── eval/                        # dataset + runner + CI gate
 └── tests/test_smoke.py
+
+Split `crew.py` into `agents.py` + `tasks.py` once the roster outgrows one file.
 ```
 
 (`crewai create crew <name>` scaffolds a YAML-config variant; hand-rolled Python as below is equally supported and easier to review.)

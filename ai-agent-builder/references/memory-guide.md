@@ -1,9 +1,9 @@
 # Memory Guide — Session vs Long-Term Memory
 
-Two different things get called "memory." The scaffolds ship the first; add the second only when the agent must remember across separate conversations.
+Two different things get called "memory." The first is always on; the second ships wired-up but disabled — enable it only when the agent must remember across separate conversations.
 
 - **Short-term / session memory** — the running conversation: prior turns in *this* session. Already shipped in every scaffold (LangGraph `MemorySaver` keyed by `thread_id`; CrewAI is single-kickoff; Microsoft Agent Framework `AgentSession`; Pydantic AI and the OpenAI Agents SDK carry a per-session message/input list). The adapter threads it through automatically. Nothing to add for "remembers earlier in the chat."
-- **Long-term / semantic memory** — facts that persist *across* sessions and are retrieved on demand: user preferences, accumulated knowledge, past outcomes. Not shipped by default (it adds a store + retrieval + write policy). Add it when the user says "remembers me next time," "learns over time," "personalized," or the agent accumulates knowledge a single session can't hold.
+- **Long-term / semantic memory** — facts that persist *across* sessions and are retrieved on demand: user preferences, accumulated knowledge, past outcomes. The module ships in every scaffold (`memory.py` / `memory.ts`) but is **off unless `MEMORY_BACKEND` is set**, so nothing persists by default. Turn it on when the user says "remembers me next time," "learns over time," "personalized," or the agent accumulates knowledge a single session can't hold — and see the write-policy cautions below before pointing it at production.
 
 Read this guide when long-term memory is requested. Default to **session-only** otherwise — long-term memory is a real dependency (a store, embeddings, a write policy) and a privacy surface; don't add it speculatively.
 

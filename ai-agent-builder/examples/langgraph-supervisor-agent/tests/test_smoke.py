@@ -135,7 +135,7 @@ async def test_tui_round_trip(monkeypatch, tmp_path):
     agent's reply bubble in #log, and the config bar reports FAKE mode. (The
     fake graph is a single node with no tools, so no ToolPanel appears — the
     bubble widgets are the contract here; the tool pipeline is covered above.)"""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
 
     app = AgentApp(fake=True, session_id="tui-test")
     async with app.run_test() as pilot:
@@ -170,7 +170,7 @@ async def test_tui_command_palette(monkeypatch, tmp_path):
     narrows and Tab fills the highlighted "/clear"; Enter runs it, collapsing a
     populated log back to just the ready line. A non-slash prefix never opens
     the palette."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
 
     app = AgentApp(fake=True, session_id="palette")
     async with app.run_test() as pilot:
@@ -213,7 +213,7 @@ async def test_tui_command_palette(monkeypatch, tmp_path):
 async def test_tui_history_recall(monkeypatch, tmp_path):
     """With the palette closed, ↑ recalls the last submitted prompt into the
     (cleared) input."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
 
     app = AgentApp(fake=True, session_id="history")
     async with app.run_test() as pilot:
@@ -233,7 +233,7 @@ async def test_tui_history_recall(monkeypatch, tmp_path):
 async def test_tui_reasoning_panel_and_toggle(monkeypatch, tmp_path):
     """A fake run mounts a collapsed 💭 ThinkingPanel; after /toggle_thinking
     turns reasoning off, the next run mounts no new panel."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
 
     app = AgentApp(fake=True, session_id="thinking")
     async with app.run_test() as pilot:
@@ -265,7 +265,7 @@ async def test_tui_reasoning_panel_and_toggle(monkeypatch, tmp_path):
 
 async def test_tui_help_lists_every_command(monkeypatch, tmp_path):
     """/help prints every command name and its description from _COMMANDS."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
 
     app = AgentApp(fake=True, session_id="help")
     async with app.run_test() as pilot:
@@ -281,7 +281,7 @@ async def test_tui_help_lists_every_command(monkeypatch, tmp_path):
 
 async def test_tui_config_shows_configured_model(monkeypatch, tmp_path):
     """/config surfaces the model the environment configured (not a default)."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     monkeypatch.setenv("OPENAI_MODEL", "sentinel-model-x7")
 
     # Live mode reflects the configured model; /config only reads config and
@@ -300,7 +300,7 @@ async def test_tui_config_shows_configured_model(monkeypatch, tmp_path):
 async def test_tui_new_conversation_resets(monkeypatch, tmp_path):
     """/new switches to a fresh session id and clears the previous turn's log
     down to the new-conversation notice and the ready line."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
 
     app = AgentApp(fake=True, session_id="original-sess")
     async with app.run_test() as pilot:
@@ -328,7 +328,7 @@ async def test_tui_new_conversation_resets(monkeypatch, tmp_path):
 async def test_tui_transcript_persists_and_resume_replays(monkeypatch, tmp_path):
     """A completed turn is persisted to the session store; /sessions lists it
     and /resume NAME clears the view and replays that session's transcript."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
 
     app = AgentApp(fake=True, session_id="alpha")
     async with app.run_test() as pilot:
@@ -381,6 +381,10 @@ def test_format_duration_switches_to_minutes_over_60s():
     assert format_duration(0.7) == "0.7s"
     assert format_duration(45.2) == "45.2s"
     assert format_duration(59.9) == "59.9s"
+    # Rounding happens before the unit is chosen, so a value that would render
+    # as "60.0s" rolls over instead of printing a 60-second second.
+    assert format_duration(59.94) == "59.9s"
+    assert format_duration(59.96) == "1m 00s"
     assert format_duration(60) == "1m 00s"
     assert format_duration(65.3) == "1m 05s"
     assert format_duration(154) == "2m 34s"
@@ -401,7 +405,7 @@ def test_bindings_have_quit_and_mouse_toggle():
 async def test_prompt_stays_focused_after_clicking_panel(monkeypatch, tmp_path):
     """The prompt keeps focus even after clicking a collapsible panel (which
     would otherwise focus the panel title), so typing always lands in the input."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="focus-keep")
     async with app.run_test() as pilot:
         box = app.query_one(CommandInput)
@@ -420,7 +424,7 @@ async def test_prompt_stays_focused_after_clicking_panel(monkeypatch, tmp_path):
 async def test_model_modal_input_keeps_focus(monkeypatch, tmp_path):
     """The focus guard must NOT steal focus from a modal — the /model picker's
     own input stays focused so typing goes to it."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="focus-modal")
     async with app.run_test() as pilot:
         app.query_one(CommandInput).value = "/model"
@@ -434,7 +438,7 @@ async def test_model_modal_input_keeps_focus(monkeypatch, tmp_path):
 async def test_mouse_captured_by_default_and_f2_toggles(monkeypatch, tmp_path):
     """Mouse is captured at startup (so scroll-wheel/click work); F2 releases it
     for plain-drag native selection, and F2 again re-captures for scrolling."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="mouse-toggle")
     async with app.run_test() as pilot:
         calls: list = []
@@ -466,7 +470,11 @@ def test_context_pct_uses_model_window_and_clamps():
     # a smaller-window model reaches 100% far sooner.
     assert _context_pct("gpt-3.5-turbo", 16_385) == 100
     # a 200k-window model: 100k tokens is half.
-    assert _context_pct("o1-preview", 100_000) == 50
+    assert _context_pct("o1", 100_000) == 50
+    # ...but the o1-mini/o1-preview exceptions are 128k, and their more specific
+    # table entries win over the "o1" prefix (100k/128k = 78%).
+    assert _context_pct("o1-preview", 100_000) == 78
+    assert _context_pct("o1-mini", 100_000) == 78
     # unknown model falls back to the 128k window (32k/128k = 25%),
     # NOT to gpt-3.5's 16k window (which would clamp to 100).
     assert _context_pct("mystery-model-9000", 32_000) == 25
@@ -516,6 +524,12 @@ def test_cost_helper_prices_known_and_env_override(monkeypatch):
     monkeypatch.setenv("OPENAI_INPUT_COST_PER_1M", "1.00")
     monkeypatch.setenv("OPENAI_OUTPUT_COST_PER_1M", "3.00")
     assert _cost("mystery-model", 1_000_000, 1_000_000) == 4.00
+    # Each side applies on its own: with only the input price overridden, a known
+    # model keeps the table's output price (1.00 in + 10.00 out for gpt-4o)...
+    monkeypatch.delenv("OPENAI_OUTPUT_COST_PER_1M")
+    assert _cost("gpt-4o", 1_000_000, 1_000_000) == 11.00
+    # ...but one override alone still can't price a model the table doesn't know.
+    assert _cost("mystery-model", 1_000_000, 1_000_000) is None
 
 
 def test_model_provider_fake_is_offline_scripted():
@@ -539,7 +553,7 @@ def test_model_provider_override_beats_env(monkeypatch):
 async def test_statusbar_reports_model_and_zero_tokens_after_turn(monkeypatch, tmp_path):
     """After one fake turn the status bar shows the model, provider, and the
     all-zero fake-mode token counts (ctx segment dropped once idle)."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="statusbar")
     async with app.run_test() as pilot:
         app.query_one(CommandInput).value = "hi there"
@@ -552,7 +566,7 @@ async def test_statusbar_reports_model_and_zero_tokens_after_turn(monkeypatch, t
 async def test_statusbar_shows_spinner_and_elapsed_while_busy(monkeypatch, tmp_path):
     """While busy, _render_statusbar appends a spinner glyph and the elapsed
     'working Ns' since the turn started."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="busy")
     async with app.run_test() as pilot:
         app._busy = True
@@ -570,7 +584,7 @@ async def test_busy_submit_enqueues_instead_of_starting(monkeypatch, tmp_path):
     """Submitting a query while a turn is running enqueues it (growing _queue,
     logging a 'queued' line, showing 'N queued' in the bar) instead of starting
     a new turn."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="queue")
     async with app.run_test() as pilot:
         app._busy = True  # a turn is (notionally) already running
@@ -601,7 +615,7 @@ class _RecordingWorker:
 
 async def test_cancel_turn_cancels_worker_and_logs(monkeypatch, tmp_path):
     """Esc while busy cancels the running worker and logs a cancelled line."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="cancel")
     async with app.run_test() as pilot:
         worker = _RecordingWorker()
@@ -616,7 +630,7 @@ async def test_cancel_turn_cancels_worker_and_logs(monkeypatch, tmp_path):
 async def test_cancel_turn_is_noop_when_idle(monkeypatch, tmp_path):
     """With no turn running, cancel does nothing — neither cancels a worker nor
     logs a cancelled line."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="cancel-idle")
     async with app.run_test() as pilot:
         worker = _RecordingWorker()
@@ -634,7 +648,7 @@ async def test_cancel_turn_is_noop_when_idle(monkeypatch, tmp_path):
 async def test_toggle_collapse_flips_tool_and_thinking_panels(monkeypatch, tmp_path):
     """Ctrl+O / Ctrl+T actions flip the collapsed state of every tool /
     thinking panel independently."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="collapse")
     async with app.run_test() as pilot:
         tool = ToolPanel(
@@ -673,7 +687,7 @@ async def test_toggle_collapse_flips_tool_and_thinking_panels(monkeypatch, tmp_p
 async def test_model_command_opens_modal_and_sets_override(monkeypatch, tmp_path):
     """/model with no arg opens the ModelScreen picker; typing a name + Enter
     dismisses it and sets model_override."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="model-modal")
     async with app.run_test() as pilot:
         box = app.query_one(CommandInput)
@@ -693,7 +707,7 @@ async def test_model_command_opens_modal_and_sets_override(monkeypatch, tmp_path
 
 async def test_model_command_with_arg_sets_override_directly(monkeypatch, tmp_path):
     """/model NAME sets model_override without opening the picker."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="model-arg")
     async with app.run_test() as pilot:
         box = app.query_one(CommandInput)
@@ -711,7 +725,7 @@ async def test_model_command_with_arg_sets_override_directly(monkeypatch, tmp_pa
 async def test_resume_without_arg_opens_picker_escape_dismisses(monkeypatch, tmp_path):
     """With a saved session present, /resume (no arg) opens the SelectScreen
     picker; Escape dismisses it without switching sessions."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     sessions.log_turn("saved-one", "hello saved", "saved answer")
     app = AgentApp(fake=True, session_id="resume-modal")
     async with app.run_test() as pilot:
@@ -733,7 +747,7 @@ async def test_resume_without_arg_opens_picker_escape_dismisses(monkeypatch, tmp
 async def test_copy_reports_no_answer_then_copies_after_turn(monkeypatch, tmp_path):
     """/copy with no answer yet reports there is nothing to copy; after a turn
     it copies the last answer and says so."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="copy")
     async with app.run_test() as pilot:
         box = app.query_one(CommandInput)
@@ -755,7 +769,7 @@ async def test_copy_reports_no_answer_then_copies_after_turn(monkeypatch, tmp_pa
 async def test_export_writes_html_and_jsonl_to_store(monkeypatch, tmp_path):
     """/export NAME.html and /export NAME.jsonl write the transcript to the
     session store, serializing the turn's query and answer."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="export")
     async with app.run_test() as pilot:
         box = app.query_one(CommandInput)
@@ -790,7 +804,7 @@ async def test_export_writes_html_and_jsonl_to_store(monkeypatch, tmp_path):
 
 async def test_hotkeys_lists_every_shortcut(monkeypatch, tmp_path):
     """/hotkeys prints every key and description from _HOTKEYS."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="hotkeys")
     async with app.run_test() as pilot:
         box = app.query_one(CommandInput)
@@ -805,7 +819,7 @@ async def test_hotkeys_lists_every_shortcut(monkeypatch, tmp_path):
 
 async def test_theme_command_switches_theme(monkeypatch, tmp_path):
     """/theme changes the active theme and reports the new one."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="theme")
     async with app.run_test() as pilot:
         box = app.query_one(CommandInput)
@@ -915,7 +929,7 @@ async def test_run_turn_think_false_emits_no_reasoning():
 async def test_toggle_thinking_updates_footer_live(monkeypatch, tmp_path):
     """/toggle_thinking flips the footer indicator immediately (before any new
     turn) and stops new reasoning panels from mounting."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="footer-think")
     async with app.run_test() as pilot:
         assert _statusbar_text(app).endswith("thinking on")
@@ -930,7 +944,7 @@ async def test_toggle_thinking_updates_footer_live(monkeypatch, tmp_path):
 async def test_no_thinking_app_starts_with_reasoning_off(monkeypatch, tmp_path):
     """AgentApp(think=False) starts with the footer off and mounts no 💭 panel
     for a turn."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="no-think", think=False)
     async with app.run_test() as pilot:
         assert _statusbar_text(app).endswith("thinking off")
@@ -948,7 +962,7 @@ async def test_no_thinking_app_starts_with_reasoning_off(monkeypatch, tmp_path):
 async def test_streamed_tokens_render_live_with_duration(monkeypatch, tmp_path):
     """token events stream into a single growing AgentMessageWidget, and the
     final event stamps a run duration on its header."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
 
     async def streaming(*args, **kwargs):
         yield AgentEvent("token", "Hello ")
@@ -976,7 +990,7 @@ async def test_once_mode_error_propagates_nonzero_return_code(monkeypatch, tmp_p
     """A --once run whose turn errors must exit non-zero. Regression: the exit
     code was passed positionally to App.exit(result, return_code=0), so it set
     result and left return_code=0, and main.py's `app.return_code` stayed 0."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
 
     async def boom(*args, **kwargs):
         yield AgentEvent("error", "kaboom")
@@ -1057,7 +1071,7 @@ async def test_run_turn_recalls_memory_across_sessions(monkeypatch, tmp_path):
 async def test_usage_deltas_accumulate_live_in_statusbar(monkeypatch, tmp_path):
     """Per-call usage deltas accumulate into the running in/out totals shown in
     the status bar (live), rather than the bar reflecting only the last delta."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
 
     async def streaming(*args, **kwargs):
         yield AgentEvent("usage", "", tokens_in=100, tokens_out=20)  # model call 1
@@ -1084,7 +1098,7 @@ async def test_working_indicator_re_armed_between_tool_and_answer(monkeypatch, t
     linger once the turn completes."""
     import asyncio
 
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     gate = asyncio.Event()
 
     async def streaming(*args, **kwargs):
@@ -1121,7 +1135,7 @@ async def test_tool_panels_stay_above_post_tool_answer(monkeypatch, tmp_path):
     tool panel, and text streamed after it starts a NEW bubble BELOW — the
     post-tool answer must not float up by reusing the pre-tool bubble, and final
     must not duplicate the pre-tool text into the last bubble."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
 
     async def streaming(*args, **kwargs):
         yield AgentEvent("token", "gathering ")
@@ -1154,7 +1168,7 @@ async def test_thinking_panel_ordered_above_post_think_output(monkeypatch, tmp_p
     """A thought that precedes output stays ABOVE it: text before a reasoning
     event is one bubble, the 💭 panel comes next, and text after starts a NEW
     bubble below — the thought never sinks under output it came before."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
 
     async def streaming(*args, **kwargs):
         yield AgentEvent("token", "let me look. ")
@@ -1182,7 +1196,7 @@ async def test_thinking_panel_ordered_above_post_think_output(monkeypatch, tmp_p
 async def test_thinking_panel_shows_duration_only_when_tracked(monkeypatch, tmp_path):
     """The 💭 panel shows (Xs) only when the reasoning event carries a tracked
     duration; native/fake reasoning (no duration) shows just the ✅ marker."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="t-dur")
     async with app.run_test() as pilot:
         log = app.query_one("#log", VerticalScroll)
@@ -1199,7 +1213,7 @@ async def test_thinking_panel_shows_duration_only_when_tracked(monkeypatch, tmp_
 async def test_pending_tool_panel_aborted_on_error(monkeypatch, tmp_path):
     """A turn that errors while a tool call is outstanding (no tool_end) must
     finalize the panel — stop its spinner — instead of ticking forever."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
 
     async def streaming(*args, **kwargs):
         yield AgentEvent("tool_start", "researcher · web_search", tool="web_search",
@@ -1224,7 +1238,7 @@ async def test_pending_tool_panel_aborted_on_error(monkeypatch, tmp_path):
 async def test_thinking_command_sets_state(monkeypatch, tmp_path):
     """/thinking on|off (and a bare toggle) flips show_thinking via _set_thinking
     and updates the footer live, alongside /toggle_thinking."""
-    monkeypatch.setenv("LANGGRAPH_AGENT_SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setenv("LANGGRAPH_SUPERVISOR_AGENT_SESSIONS_DIR", str(tmp_path))
     app = AgentApp(fake=True, session_id="thinking-cmd")
     async with app.run_test() as pilot:
         box = app.query_one(CommandInput)
@@ -1258,3 +1272,40 @@ def test_memory_dir_expanduser(monkeypatch, tmp_path):
     assert mem is not None
     assert str(mem._file).startswith(str(tmp_path))
     assert "~" not in str(mem._file)
+
+
+def test_local_memory_recall_tolerates_corrupt_lines(monkeypatch, tmp_path):
+    """A truncated or malformed line in the store is skipped, not fatal.
+
+    Appends are unlocked, so an interrupted or interleaved write can leave a
+    broken line behind; recall must keep working or every later turn fails.
+    """
+    monkeypatch.setenv("MEMORY_BACKEND", "local")
+    monkeypatch.setenv("MEMORY_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_USER", "carol")
+    from langgraph_supervisor_agent.memory import get_memory
+
+    mem = get_memory()
+    mem.remember("My project is codenamed Falcon", "Noted.")
+    store = tmp_path / "carol.jsonl"
+    store.write_text(
+        store.read_text()
+        + '{"text": "truncated wri\n'      # invalid JSON
+        + '{"nottext": 1}\n'               # valid JSON, missing key
+        + '123\n'                           # valid JSON, not an object
+    )
+    assert any("Falcon" in h for h in mem.recall("what is my project codename?"))
+
+
+async def test_run_turn_survives_corrupt_memory_store(monkeypatch, tmp_path):
+    """A corrupt memory store must not raise out of run_turn: recall happens
+    inside the error boundary, so a turn still completes."""
+    monkeypatch.setenv("MEMORY_BACKEND", "local")
+    monkeypatch.setenv("MEMORY_DIR", str(tmp_path))
+    monkeypatch.setenv("MEMORY_USER", "dave")
+    (tmp_path / "dave.jsonl").write_text('{"text": "half a line\n')
+    from langgraph_supervisor_agent.adapter import run_turn
+
+    events = [ev async for ev in run_turn("hello", "sess-corrupt", fake=True)]
+    assert any(ev.kind == "final" for ev in events)
+    assert not any(ev.kind == "error" for ev in events)
