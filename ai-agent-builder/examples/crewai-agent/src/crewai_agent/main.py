@@ -68,7 +68,11 @@ def _headless(
             elif ev.kind == "final":
                 final = ev.text
                 print(ev.text)
-                code = 0
+                # A blank answer is a failed turn too: exiting 0 with empty
+                # stdout would let CI (and the eval harness) score it as a pass.
+                if not final.strip():
+                    print("error: no answer produced for this turn", file=sys.stderr)
+                code = 0 if final.strip() else 1
             elif ev.kind == "error":
                 print(f"error: {ev.text}", file=sys.stderr)
                 code = 1

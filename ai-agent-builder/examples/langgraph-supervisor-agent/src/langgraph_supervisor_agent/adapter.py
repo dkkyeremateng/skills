@@ -139,6 +139,25 @@ async def compact_session(
     return {"removed": len(head), "kept": len(tail) + 1, "summary": summary}
 
 
+def _text_of(content) -> str:
+    """Plain text of a message's content.
+
+    Providers may return a list of content blocks rather than a string; joining
+    their text keeps a raw ``[{'type': 'text', ...}]`` repr out of the answer.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        return "".join(parts)
+    return str(content or "")
+
+
 def _strip_tag(content: str) -> str:
     """Remove a leading ``[agent]`` attribution tag for display."""
     if content.startswith("[") and "] " in content:
@@ -179,17 +198,28 @@ def _fresh(messages: list, seen: set[str]) -> list:
     return out
 
 
+_NO_SPECIALIST_ANSWER = (
+    "The team ended the turn without drafting a reply. Try rephrasing the "
+    "request so the supervisor routes it to the researcher or the writer."
+)
+
+
 def _answer_from(messages: list) -> str:
     """Last substantive agent message — the supervisor's routing lines and bare
-    tool-call messages are not the answer."""
+    tool-call messages are not the answer.
+
+    Never returns an empty string: the supervisor can route straight to "done"
+    without the writer ever running, and a blank answer would sail past the
+    headless "did we get an answer?" check and score as a pass.
+    """
     for msg in reversed(messages):
         if not isinstance(msg, AIMessage) or getattr(msg, "tool_calls", None):
             continue
-        content = str(getattr(msg, "content", "") or "")
+        content = _text_of(getattr(msg, "content", ""))
         if content.startswith("[supervisor]") or not content.strip():
             continue
         return _strip_tag(content)
-    return ""
+    return _NO_SPECIALIST_ANSWER
 
 
 async def run_turn(
@@ -274,7 +304,7 @@ async def run_turn(
                                     detail=str(tc.get("args") or "")[:400], call_id=cid, depth=depth,
                                 )
                             continue
-                        text = _strip_tag(str(getattr(msg, "content", "") or ""))
+                        text = _strip_tag(_text_of(getattr(msg, "content", "")))
                         if not text:
                             continue
                         if node == "writer":

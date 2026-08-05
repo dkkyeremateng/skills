@@ -59,6 +59,12 @@ async function headless(prompt: string, session: string, o: CliOpts, tracePath?:
   }
   if (final) logTurn(session, prompt, final);
   if (tracePath) writeFileSync(tracePath, JSON.stringify({ query: prompt, answer: final, tools: toolLog, usage }));
+  if (!final.trim()) {
+    // No final event, or a blank one: exiting 0 with empty stdout would let CI
+    // (and the eval harness) score a broken turn as a pass.
+    process.stderr.write("error: no answer produced for this turn\n");
+    return 1;
+  }
   process.stdout.write(`${final}\n`);
   return 0;
 }

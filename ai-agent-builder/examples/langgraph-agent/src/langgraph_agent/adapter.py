@@ -439,7 +439,10 @@ async def run_turn(
                 # non-streaming endpoint); the run still executed and
                 # checkpointed, so read the answer back from graph state.
                 state = await graph.aget_state(config)
-                answer = state.values["messages"][-1].content
+                # _chunk_text, not raw .content: a provider may return content
+                # blocks, whose repr would otherwise become the answer (and be
+                # passed to .strip() below, and to memory).
+                answer = _chunk_text(state.values["messages"][-1])
             tokens_in, tokens_out, tokens_cache = _sum_usage(
                 getattr(cb, "usage_metadata", None)
             )
