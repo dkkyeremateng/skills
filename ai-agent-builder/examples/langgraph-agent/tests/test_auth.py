@@ -155,3 +155,42 @@ def test_load_hands_back_a_copy_so_a_caller_cannot_poison_the_cache():
     data = auth.load()
     data["providers"]["injected"] = {"key": "sk-nope"}
     assert auth.providers() == ["p"]
+
+
+def test_redact_masks_a_secret_reached_through_a_var(monkeypatch):
+    """`$VAR` indirection is the pattern the guide recommends, so it must not be
+    the one redaction misses — masking only literals would leave the safer
+    configuration with the weaker leak protection."""
+    monkeypatch.setenv("PROVIDER_TOKEN", "sk-live-INDIRECT-9999")
+    auth.set_credential("acme", {"base_url": "https://acme.test/v1", "key": "$PROVIDER_TOKEN"})
+    leaked = "401 unauthorized: key sk-live-INDIRECT-9999 rejected"
+    assert "sk-live-INDIRECT-9999" not in auth.redact(leaked)
+
+
+def test_redact_masks_a_helper_secret_without_running_the_helper(tmp_path, monkeypatch):
+    """A `!command` secret is masked once it has been used, and redact() itself
+    never shells out — it runs on error paths."""
+    monkeypatch.setenv(auth.EXEC_ENV_VAR, "1")
+    calls = tmp_path / "calls"
+    auth.set_credential(
+        "vault",
+        {"base_url": "https://v.test/v1", "key": f"!echo hit >> {calls}; echo sk-cmd-SECRET-8888"},
+    )
+    auth.resolve()                       # the turn expands the key once
+    before = calls.read_text().count("hit")
+    assert "sk-cmd-SECRET-8888" not in auth.redact("401 from sk-cmd-SECRET-8888")
+    assert calls.read_text().count("hit") == before   # redact spawned nothing
+
+
+def test_display_model_never_expands_the_key(tmp_path, monkeypatch):
+    """The status bar repaints on a 0.1s timer, so its lookup must not run a
+    secret helper — that put ~10 subprocess spawns a second on the UI thread."""
+    monkeypatch.setenv(auth.EXEC_ENV_VAR, "1")
+    calls = tmp_path / "calls"
+    auth.set_credential(
+        "vault",
+        {"model": "acme-1", "key": f"!echo hit >> {calls}; echo sk-x"},
+    )
+    for _ in range(10):
+        assert auth.display_model() == "acme-1"
+    assert not calls.exists(), "display_model ran the secret helper"
