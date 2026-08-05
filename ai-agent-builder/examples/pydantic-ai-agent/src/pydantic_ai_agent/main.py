@@ -19,6 +19,63 @@ import sys
 from dotenv import load_dotenv
 
 
+def _handle_login(name: str) -> int:
+    """`--login NAME` stores a key; bare `--login` lists what's stored.
+
+    Model-free: this must never build an agent or need a key of its own.
+    """
+    import getpass
+
+    from . import auth
+
+    if not name:
+        stored, current = auth.providers(), auth.active()
+        if not stored:
+            print("no stored credentials — `--login NAME` to add one")
+            print("falling back to OPENAI_API_KEY / OPENAI_API_BASE")
+            return 0
+        print("stored credentials:")
+        for n in stored:
+            print(f"  {n}{'  <- active' if n == current else ''}")
+        return 0
+    if name in auth.providers():
+        auth.activate(name)
+        print(f"signed in: {name}")
+        return 0
+    try:
+        # getpass, not input(): the key must not land in shell history, a scroll
+        # buffer, or a screen recording.
+        key = getpass.getpass(f"API key for {name}: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print("\nlogin cancelled", file=sys.stderr)
+        return 1
+    if not key:
+        print("no key entered", file=sys.stderr)
+        return 1
+    auth.set_credential(name, {
+        "type": "api_key",
+        "key": key,
+        "base_url": os.environ.get("OPENAI_API_BASE", ""),
+        "model": os.environ.get("OPENAI_MODEL", ""),
+    })
+    print(f"signed in: {name}  ->  {auth.auth_file()}")
+    return 0
+
+
+def _handle_logout(name: str) -> int:
+    from . import auth
+
+    if name:
+        print(f"removed credential: {name}" if auth.forget(name) else f"no such provider: {name}")
+        return 0
+    current = auth.active()
+    if auth.deactivate():
+        print(f"signed out of {current} (still stored — `--login {current}` to switch back)")
+    else:
+        print("not signed in")
+    return 0
+
+
 def _headless(
     prompt: str,
     session_id: str,
@@ -65,7 +122,11 @@ def _headless(
             elif ev.kind == "final":
                 final = ev.text
             elif ev.kind == "error":
-                print(f"error: {ev.text}", file=sys.stderr)
+                # Mask any stored secret the provider echoed back into the message
+                # before it reaches stderr and, from there, the CI log.
+                from . import auth
+
+                print(f"error: {auth.redact(ev.text)}", file=sys.stderr)
                 return 1
         if final is None or not final.strip():
             # No final event, or a blank one: exiting 0 with empty stdout would
@@ -104,6 +165,26 @@ def cli() -> None:
         help="list saved sessions and exit",
     )
     parser.add_argument(
+        "--login",
+        nargs="?",
+        const="",
+        metavar="NAME",
+        help=(
+            "store a provider credential and exit — it outranks OPENAI_API_KEY. "
+            "Bare --login lists what's stored; no model needed"
+        ),
+    )
+    parser.add_argument(
+        "--logout",
+        nargs="?",
+        const="",
+        metavar="NAME",
+        help=(
+            "stop using the stored credential and exit; it stays stored, so "
+            "switching back needs no re-entry. --logout NAME deletes it"
+        ),
+    )
+    parser.add_argument(
         "--no-thinking",
         dest="think",
         action="store_false",
@@ -115,6 +196,12 @@ def cli() -> None:
         help="with --prompt: write the tool trajectory + usage as JSON to FILE",
     )
     args = parser.parse_args()
+
+    if args.login is not None:
+        sys.exit(_handle_login(args.login))
+
+    if args.logout is not None:
+        sys.exit(_handle_logout(args.logout))
 
     if args.list_sessions:
         from . import sessions as _sessions

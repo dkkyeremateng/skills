@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { __setLastInputForTest, compactSession, resetSession, runTurn } from "../src/adapter.js";
+import * as auth from "../src/auth.js";
 import type { AgentEvent } from "../src/events.js";
 import { getMemory } from "../src/memory.js";
 import { costUsd } from "../src/pricing.js";
@@ -360,4 +361,150 @@ describe("CLI process behaviour", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+// --- credential store --------------------------------------------------------
+
+describe("auth store", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-"));
+
+  beforeEach(() => {
+    process.env.VERCEL_AI_AUTH_FILE = join(dir, `${Math.random()}.json`);
+    delete process.env.OPENAI_API_BASE;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_MODEL;
+  });
+
+  it("reads an empty store as nothing configured", () => {
+    expect(auth.providers()).toEqual([]);
+    expect(auth.active()).toBe("");
+  });
+
+  it("writes the credential file 0600", () => {
+    auth.setCredential("p", { type: "api_key", key: "sk-abcdefghij" });
+    expect(statSync(auth.authFile()).mode & 0o777).toBe(0o600);
+  });
+
+  it("resolves explicit arg, then store, then env", () => {
+    process.env.OPENAI_API_BASE = "https://env/v1";
+    process.env.OPENAI_API_KEY = "sk-ENV";
+    process.env.OPENAI_MODEL = "env-model";
+    expect(auth.resolve()).toEqual({ model: "env-model", baseURL: "https://env/v1", apiKey: "sk-ENV" });
+
+    auth.setCredential("p", { key: "sk-STORED", base_url: "https://stored/v1", model: "stored-model" });
+    expect(auth.resolve()).toEqual({ model: "stored-model", baseURL: "https://stored/v1", apiKey: "sk-STORED" });
+    expect(auth.resolve("explicit").model).toBe("explicit");
+  });
+
+  it("never pairs a stored credential with a foreign env key", () => {
+    process.env.OPENAI_API_BASE = "https://env/v1";
+    process.env.OPENAI_API_KEY = "sk-ENV";
+    auth.setCredential("p", { key: "sk-STORED" });          // no base_url
+    const r = auth.resolve();
+    expect(r.baseURL).toBeUndefined();
+    expect(r.apiKey).toBe("sk-STORED");
+  });
+
+  it("keeps the dummy-key contract on the env path", () => {
+    process.env.OPENAI_API_BASE = "http://localhost:11434/v1";
+    expect(auth.resolve().apiKey).toBe("dummy");
+  });
+
+  it("logout keeps the credential, delete removes it", () => {
+    auth.setCredential("p", { key: "sk-abcdefghij" });
+    expect(auth.deactivate()).toBe(true);
+    expect(auth.active()).toBe("");
+    expect(auth.providers()).toEqual(["p"]);
+    expect(auth.activate("p")).toBe(true);
+    expect(auth.forget("p")).toBe(true);
+    expect(auth.providers()).toEqual([]);
+  });
+
+  it("degrades to env when the store is corrupt", () => {
+    auth.setCredential("p", { key: "sk-abcdefghij" });
+    writeFileSync(auth.authFile(), "{ not json");
+    process.env.OPENAI_API_KEY = "sk-ENV";
+    expect(auth.load().providers).toEqual({});
+    expect(auth.resolve().apiKey).toBe("sk-ENV");
+  });
+
+  it("redacts a stored key out of an error string", () => {
+    auth.setCredential("p", { key: "sk-supersecret-value" });
+    const out = auth.redact("AuthenticationError: bad key sk-supersecret-value");
+    expect(out).not.toContain("sk-supersecret-value");
+    expect(out).toContain("sk-s");
+  });
+
+  it("keeps command indirection off unless opted in", () => {
+    delete process.env[auth.EXEC_ENV_VAR];
+    expect(auth.resolveValue("!echo leaked")).toBe("");
+    process.env[auth.EXEC_ENV_VAR] = "1";
+    expect(auth.resolveValue("!echo allowed")).toBe("allowed");
+    delete process.env[auth.EXEC_ENV_VAR];
+  });
+
+  it("keeps the secret out of the file with $VAR indirection", () => {
+    process.env.MY_PROVIDER_KEY = "sk-from-env";
+    auth.setCredential("p", { key: "$MY_PROVIDER_KEY" });
+    expect(readFileSync(auth.authFile(), "utf8")).not.toContain("sk-from-env");
+    expect(auth.resolve().apiKey).toBe("sk-from-env");
+  });
+
+  it("never lets an unresolved stored key borrow the env key", () => {
+    // Returning undefined here would make createOpenAI read OPENAI_API_KEY
+    // itself and pair it with the *stored* endpoint — the wrong-provider 401
+    // the pairing invariant exists to prevent.
+    process.env.OPENAI_API_KEY = "sk-ENV";
+    delete process.env.MY_MISSING_KEY;
+    auth.setCredential("anthropic", { key: "$MY_MISSING_KEY", base_url: "https://api.anthropic.com/v1" });
+
+    const r = auth.resolve();
+    expect(r.baseURL).toBe("https://api.anthropic.com/v1");
+    expect(r.apiKey).not.toBe("sk-ENV");
+    expect(r.apiKey).toBe(auth.PLACEHOLDER_KEY);
+    expect(auth.keyUnresolved()).toBe(true);
+    expect(auth.endpointLabel()).toContain("key unresolved");
+  });
+
+  it("counts a blocked !command helper as unresolved", () => {
+    process.env.OPENAI_API_KEY = "sk-ENV";
+    delete process.env[auth.EXEC_ENV_VAR];
+    auth.setCredential("p", { key: "!echo sk-secret" });
+    expect(auth.resolve().apiKey).toBe(auth.PLACEHOLDER_KEY);
+    expect(auth.keyUnresolved()).toBe(true);
+  });
+
+  it("does not flag a key that resolves", () => {
+    auth.setCredential("p", { key: "sk-abcdefghij" });
+    expect(auth.keyUnresolved()).toBe(false);
+    expect(auth.endpointLabel()).not.toContain("key unresolved");
+  });
+
+  it("never serves a stale store from the cache", () => {
+    // Back-to-back writes land inside a single mtime tick on a coarse clock.
+    for (let i = 0; i < 5; i++) {
+      auth.setCredential(`p${i}`, { key: `sk-${i}bcdefghij` });
+      expect(auth.active()).toBe(`p${i}`);
+      expect(auth.resolve().apiKey).toBe(`sk-${i}bcdefghij`);
+    }
+    auth.forget("p4");
+    expect(auth.providers()).not.toContain("p4");
+  });
+
+  it("hands back a copy so a caller cannot poison the cache", () => {
+    auth.setCredential("p", { key: "sk-abcdefghij" });
+    const data = auth.load();
+    data.providers.injected = { key: "sk-nope" };
+    expect(auth.providers()).toEqual(["p"]);
+  });
+
+  it("has no lazy require() — this package is ESM", () => {
+    // Asserted on the source, not by calling it: `require` is undefined in real
+    // ESM, but BOTH the vitest transform and tsx inject a shim, so every
+    // in-process test of a lazy require passes while `node dist/main.js` — the
+    // "start" script and the bin entry — silently returns "" from the catch.
+    // A source check is the only place that gap is visible from the suite.
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "src", "auth.ts"), "utf8");
+    expect(src).not.toMatch(/\brequire\s*\(/);
+  });
 });

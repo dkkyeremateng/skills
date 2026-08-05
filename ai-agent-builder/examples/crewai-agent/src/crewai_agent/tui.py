@@ -48,6 +48,7 @@ from textual.widgets import Collapsible, Footer, Header, Input, OptionList, Rich
 from textual.widgets.option_list import Option
 
 from . import sessions
+from . import auth
 from .adapter import run_turn
 from .crew import DEFAULT_MODEL
 from .events import AgentEvent, format_duration
@@ -65,6 +66,8 @@ _COMMANDS: list[tuple[str, str]] = [
     ("/sessions", "list saved sessions"),
     ("/resume", "resume a saved session (/resume NAME, or pick from a list)"),
     ("/model", "switch the model for the next query (/model NAME, or a picker)"),
+    ("/login", "sign in to a model provider (/login NAME, or list what's stored)"),
+    ("/logout", "stop using the current credential (/logout NAME deletes it)"),
     ("/config", "show endpoint, model, mode"),
     ("/toggle_thinking", "enable/disable the reasoning trace (💭 panels)"),
     ("/thinking", "turn reasoning on or off (/thinking on|off, or toggle)"),
@@ -98,8 +101,9 @@ _READY = "Ready. Type a topic, or / for commands (/help lists them)."
 def _model_provider(fake: bool, override: str | None = None) -> tuple[str, str]:
     if fake:
         return "scripted-fake", "offline"
-    model = override or os.environ.get("OPENAI_MODEL") or DEFAULT_MODEL
-    provider = "openai-compatible" if os.environ.get("OPENAI_API_BASE") else "openai"
+    model, base_url, _key = auth.resolve(override, default_model=DEFAULT_MODEL)
+    # A stored credential names itself; otherwise fall back to the env shape.
+    provider = auth.active() or ("openai-compatible" if base_url else "openai")
     return model, provider
 
 
@@ -107,8 +111,8 @@ def _config_line(fake: bool, session_id: str | None = None, override: str | None
     if fake:
         endpoint, model = "offline", "scripted-fake"
     else:
-        endpoint = os.environ.get("OPENAI_API_BASE") or "https://api.openai.com/v1"
-        model = override or os.environ.get("OPENAI_MODEL") or DEFAULT_MODEL
+        model, base_url, _key = auth.resolve(override, default_model=DEFAULT_MODEL)
+        endpoint = base_url or "https://api.openai.com/v1"
     t = Text()
     t.append(" Endpoint: ", style="dim")
     t.append(endpoint, style="bold blue")
@@ -449,6 +453,9 @@ class ProcessingWidget(Static):
         timer = getattr(self, "_timer", None)
         if timer is not None:
             timer.stop()
+        # The other half of the redaction seam (see AgentApp._line): a failed
+        # turn renders here rather than in the transcript log.
+        msg = auth.redact(msg)
         self.update(Text.assemble(
             (f"{self.agent}: ", "bold"), (f"✖ {msg}", "red"),
         ))
@@ -497,6 +504,34 @@ class ModelScreen(ModalScreen[str | None]):
         with Vertical(id="modal"):
             yield Static("Set model for the next query (Enter apply, Esc cancel)", id="modal-title")
             yield Input(value=self._current, id="modal-input")
+
+    def on_mount(self) -> None:
+        self.query_one("#modal-input", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.dismiss(event.value.strip())
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class SecretScreen(ModalScreen[str | None]):
+    """Masked single-field prompt for an API key; Esc cancels.
+
+    `password=True` so the key never appears on screen — a login is often done
+    while sharing a terminal or recording one.
+    """
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        self._title = title
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="modal"):
+            yield Static(self._title, id="modal-title")
+            yield Input(password=True, id="modal-input")
 
     def on_mount(self) -> None:
         self.query_one("#modal-input", Input).focus()
@@ -684,8 +719,12 @@ class AgentApp(App):
         return self.query_one("#log", VerticalScroll)
 
     def _line(self, text: str, style: str = "", indent: int = 0) -> None:
+        # Every transcript line lands here, so this is where stored secrets get
+        # masked. Provider SDKs echo the key back in some failure modes, and a
+        # single unredacted 401 puts a live credential on screen, into /export,
+        # and into any CI log capturing the run.
         log = self._logview()
-        log.mount(Static(Text(" " * indent + text, style=style)))
+        log.mount(Static(Text(" " * indent + auth.redact(text), style=style)))
         log.scroll_end(animate=False)
 
     def _stop_processing(self) -> None:
@@ -865,6 +904,10 @@ class AgentApp(App):
                 self._set_model(arg)
             else:
                 self._pick_model()
+        elif cmd == "/login":
+            self._login(arg)
+        elif cmd == "/logout":
+            self._logout(arg)
         elif cmd == "/copy":
             self._copy_last()
         elif cmd == "/export":
@@ -881,9 +924,7 @@ class AgentApp(App):
     # -- commands -----------------------------------------------------------
 
     def _show_config(self) -> None:
-        endpoint = "offline" if self.fake else (
-            os.environ.get("OPENAI_API_BASE") or "https://api.openai.com/v1"
-        )
+        endpoint = "offline" if self.fake else auth.endpoint_label()
         model, _ = _model_provider(self.fake, self.model_override)
         self._line("configuration:", "bold")
         self._line(f"  endpoint   {endpoint}", "dim")
@@ -944,6 +985,75 @@ class AgentApp(App):
         )
         self._render_statusbar()
         self._line(f"model set to {model} (applies to the next query)", "dim")
+
+    # --- credentials (/login, /logout) ---------------------------------------
+
+    def _login(self, arg: str) -> None:
+        """`/login NAME` stores a key under NAME; bare `/login` lists what's stored.
+
+        Re-selecting an already-stored provider just activates it — no re-entry.
+        """
+        name = arg.strip()
+        if not name:
+            self._show_providers()
+            return
+        if name in auth.providers():
+            auth.activate(name)
+            self._after_login(name)
+            return
+        self.push_screen(
+            SecretScreen(f"API key for {name} (Enter apply, Esc cancel)"),
+            lambda key: self._store_login(name, key),
+        )
+
+    def _store_login(self, name: str, key: str | None) -> None:
+        if not key:
+            self._line("login cancelled", "dim")
+            return
+        # The endpoint is stored WITH the key so the pair always travels together
+        # (see auth.resolve); an empty base_url means "the provider's default".
+        auth.set_credential(name, {
+            "type": "api_key",
+            "key": key,
+            "base_url": os.environ.get("OPENAI_API_BASE", ""),
+            "model": self.model_override or os.environ.get("OPENAI_MODEL", ""),
+        })
+        self._after_login(name)
+
+    def _after_login(self, name: str) -> None:
+        self._refresh_config()
+        self._line(f"signed in: {name}", "dim")
+        self._line(f"  endpoint {auth.endpoint_label()}", "dim")
+
+    def _logout(self, arg: str) -> None:
+        """Bare `/logout` stops using the credential but keeps it (switching back
+        is free); `/logout NAME` deletes it."""
+        name = arg.strip()
+        if name:
+            msg = f"removed credential: {name}" if auth.forget(name) else f"no such provider: {name}"
+        else:
+            current = auth.active()
+            msg = (f"signed out of {current} (still stored — /login {current} to switch back)"
+                   if auth.deactivate() else "not signed in")
+        self._refresh_config()
+        self._line(msg, "dim")
+
+    def _show_providers(self) -> None:
+        names = auth.providers()
+        if not names:
+            self._line("no stored credentials — /login NAME to add one", "dim")
+            self._line("  falling back to OPENAI_API_KEY / OPENAI_API_BASE", "dim")
+            return
+        current = auth.active()
+        self._line("stored credentials:", "bold")
+        for n in names:
+            self._line(f"  {n}{'  ←' if n == current else ''}", "dim")
+        self._line("switch with /login NAME; /logout keeps it stored", "dim")
+
+    def _refresh_config(self) -> None:
+        """Repaint the header + status bar so a login visibly takes effect."""
+        self.query_one("#config", Static).update(_config_line(self.fake, self.session_id, self.model_override))
+        self._render_statusbar()
 
     def _copy_last(self) -> None:
         if not self._last_answer:

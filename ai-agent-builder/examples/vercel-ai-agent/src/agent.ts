@@ -14,6 +14,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import type { LanguageModel } from "ai";
 import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import { currentDate, wordCount } from "./tools.js";
+import * as auth from "./auth.js";
 
 export const AGENT_NAME = "assistant";
 export const INSTRUCTIONS =
@@ -40,17 +41,17 @@ function fakeModel(): LanguageModel {
 
 export function buildModel(fake = false, model?: string): LanguageModel {
   if (fake) return fakeModel();
-  const name = model || process.env.OPENAI_MODEL || "gpt-4.1-mini";
-  const baseURL = process.env.OPENAI_API_BASE;
+  // explicit arg -> stored credential (/login) -> OPENAI_* env. See auth.resolve.
+  const { model: name, baseURL, apiKey } = auth.resolve(model);
   const provider = createOpenAI({
     // Leave it undefined when unset (not ""): the SDK then raises its own
     // "missing API key" error instead of the provider returning a bare 401.
-    apiKey: process.env.OPENAI_API_KEY || (baseURL ? "dummy" : undefined),
+    apiKey,
     ...(baseURL ? { baseURL } : {}),
   });
   return provider(name);
 }
 
 export function modelName(fake: boolean, model?: string): string {
-  return fake ? "offline-fake" : model || process.env.OPENAI_MODEL || "gpt-4.1-mini";
+  return fake ? "offline-fake" : auth.resolve(model).model;
 }
