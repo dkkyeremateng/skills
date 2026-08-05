@@ -218,6 +218,27 @@ def on_agent_start(source, event):
 
 Run `kickoff` off the UI thread: `await asyncio.to_thread(crew.kickoff, inputs=...)` (see interface-guide.md).
 
+**Cancellation is not free here.** A worker thread cannot be killed and CrewAI has
+no cancel API, so a turn the user abandons (Esc, or a consumer that stops
+reading) keeps running the crew to completion — spending tokens, writing to
+long-term memory, and holding its handlers on the *process-global* event bus,
+where the next turn receives the abandoned crew's tool events. Closing the
+generator is not enough on its own. Signal a `threading.Event` when the stream
+is abandoned, and:
+
+- have the emit helper drop events once it is set (this also avoids
+  `loop.call_soon_threadsafe` on a loop that has since closed);
+- unsubscribe the bus handlers in the generator's `finally`, not only at the end
+  of `kickoff` — a zombie crew would otherwise keep them registered;
+- raise from `step_callback` / `task_callback` to unwind the crew, which bounds
+  it to the step already in flight rather than the whole pipeline;
+- treat that unwind as a cancellation, not an error: no error event (nobody is
+  watching) and nothing persisted from the abandoned exchange.
+
+`examples/crewai-agent/tests/test_cancel.py` drives this with a crew that steps
+until told to stop — the difference is invisible offline otherwise, because a
+fake crew finishes instantly.
+
 ## OpenAI-compatible endpoints (hosted proxies + local LLMs)
 
 Any OpenAI-compatible server works — vLLM, llama.cpp (`http://localhost:8080/v1`), Ollama (`http://localhost:11434/v1`), LM Studio, hosted proxies (OpenRouter, Together, Groq):
