@@ -64,14 +64,18 @@ from .pricing import context_cap
 # override or a thinking toggle rebuilds under a distinct key (so the next turn
 # uses the new setting); the history list carries the conversation.
 _sessions: dict[tuple[str, bool, str | None, bool], Agent] = {}
-_history: dict[tuple[str, bool, str | None, bool], list] = {}
+#: Conversation per SESSION, not per (session, fake, model, think): the agent
+#: is rebuilt to change model or thinking, but the conversation must survive
+#: that — keying it off those settings made `/model` and `/thinking` silently
+#: start an empty history mid-conversation.
+_history: dict[str, list] = {}
 
 
 def _agent_for(session_id: str, fake: bool, model: str | None = None, think: bool = True):
     key = (session_id, fake, model, think)
     if key not in _sessions:
         _sessions[key] = build_agent(fake=fake, model=model, think=think)
-        _history[key] = []
+        _history.setdefault(session_id, [])
     return key
 
 
@@ -79,7 +83,7 @@ def reset_session(session_id: str, fake: bool = False) -> None:
     """Drop the cached agent + history for a session so its conversation restarts."""
     for key in [k for k in _sessions if k[0] == session_id]:
         _sessions.pop(key, None)
-        _history.pop(key, None)
+        _history.pop(key[0], None)
     _last_input.pop(session_id, None)
 
 
@@ -121,7 +125,7 @@ async def compact_session(
     Returns ``{"removed","kept","summary"}``; ``removed == 0`` means there was too
     little history to be worth compacting (a no-op)."""
     key = (session_id, fake, model, think)
-    msgs = _history.get(key)
+    msgs = _history.get(key[0])
     if not msgs or len(msgs) <= keep_last + 1:
         return {"removed": 0, "kept": len(msgs or []), "summary": ""}
     # Cut on a user-turn boundary so the kept tail starts on a user message,
@@ -144,7 +148,7 @@ async def compact_session(
         summary = f"[compacted {len(head)} earlier message(s)]"
     else:
         summary = await summarize_messages(head, model=model)
-    _history[key] = [
+    _history[key[0]] = [
         ModelRequest(
             parts=[UserPromptPart(content=f"Summary of the earlier conversation:\n{summary}")]
         ),
@@ -219,7 +223,7 @@ async def run_turn(
                         f"was ~{round(prev / cap * 100)}% of the window",
                     )
         async with agent.run_stream_events(
-            inject(recalled, user_msg), message_history=_history[key] or None
+            inject(recalled, user_msg), message_history=_history[key[0]] or None
         ) as stream:
             async for ev in stream:
                 if isinstance(ev, PartDeltaEvent):
@@ -292,7 +296,7 @@ async def run_turn(
                     )
                 elif isinstance(ev, AgentRunResultEvent):
                     result = ev.result
-                    _history[key] = result.all_messages()
+                    _history[key[0]] = result.all_messages()
                     if not parts and result.output is not None:
                         # No streamed text deltas (rare): fall back to the final output.
                         parts.append(str(result.output))

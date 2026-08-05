@@ -904,6 +904,11 @@ class AgentApp(App):
     # -- commands -----------------------------------------------------------
 
     def _new_conversation(self) -> None:
+        if self._busy:
+            # stream_response reads self.session_id when the turn ends, so
+            # switching it now would file that turn under the wrong session.
+            self._line("busy — wait for the current turn before /new", "dim red")
+            return
         # Fresh conversation: drop the old thread's cached graph so its memory
         # is discarded, switch to a fresh session id (whose graph is built
         # clean on the next turn), and clear the view.
@@ -911,6 +916,7 @@ class AgentApp(App):
         self.session_id = uuid4().hex[:8]
         reset_session(self.session_id)
         self._pending.clear()
+        self._queue.clear()  # queued against the old conversation
         self._reset_tokens()
         self._logview().remove_children()
         self._line(f"new conversation: {self.session_id}", "dim")
@@ -995,6 +1001,11 @@ class AgentApp(App):
             self._resume(name)
 
     def _resume(self, arg: str) -> None:
+        if self._busy:
+            # stream_response reads self.session_id when the turn ends, so
+            # switching it now would file that turn under the wrong session.
+            self._line("busy — wait for the current turn before /resume", "dim red")
+            return
         if not arg:
             self._line("usage: /resume NAME (see /sessions)", "dim red")
             return
@@ -1110,7 +1121,10 @@ class AgentApp(App):
             return
         name = arg or "export.html"
         store = sessions.store_dir()
-        dest = store / name
+        # An export name is user input that becomes a path: an absolute one
+        # replaces the store entirely and ".." walks out of it. Keep it a
+        # plain filename inside the store.
+        dest = store / sessions._safe_id(name.rsplit("/", 1)[-1])
         try:
             store.mkdir(parents=True, exist_ok=True)
             if name.endswith(".jsonl"):

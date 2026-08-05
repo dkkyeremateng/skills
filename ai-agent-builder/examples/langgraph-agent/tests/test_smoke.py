@@ -1412,3 +1412,34 @@ def test_safe_id_blocks_traversal_and_caps_length(tmp_path, monkeypatch):
     assert written, "no transcript written"
     for path in written:
         assert path.parent == tmp_path  # nothing escaped into a subdirectory
+
+
+async def test_model_switch_keeps_the_conversation():
+    """`/model` and `/thinking` rebuild the agent, not the conversation.
+
+    Both used to be part of the state cache key, so switching either started an
+    empty history mid-conversation (and switching back resurrected the
+    abandoned one) — silent data loss from a command whose help text promises
+    the change applies to "the next query".
+    """
+    from langgraph_agent.adapter import reset_session, run_turn
+
+    sid = "keeps-history"
+    reset_session(sid)
+    async for _ in run_turn("my name is Bob", sid, fake=True):
+        pass
+    async for _ in run_turn("recall it?", sid, fake=True, model="gpt-4o"):        # /model
+        pass
+    async for _ in run_turn("still?", sid, fake=True, model="gpt-4o", think=False):  # /thinking
+        pass
+
+    from langgraph_agent.adapter import _graph_for
+
+    graph = _graph_for(sid, True, "gpt-4o", False)
+    state = await graph.aget_state({"configurable": {"thread_id": sid}})
+    assert len(state.values["messages"]) >= 6, "a settings switch dropped the history"
+
+    reset_session(sid)
+    graph = _graph_for(sid, True, None, True)
+    state = await graph.aget_state({"configurable": {"thread_id": sid}})
+    assert not state.values.get("messages"), "/new must still clear the conversation"

@@ -55,7 +55,7 @@ def _current_turn(messages: list) -> list:
 
 # ---- fake (offline) team -------------------------------------------------
 
-def _fake_team(think: bool = True):
+def _fake_team(think: bool = True, checkpointer=None):
     def supervisor(state: TeamState):
         msgs = _current_turn(state["messages"])
         has_research = any("[researcher]" in getattr(m, "content", "") for m in msgs)
@@ -93,12 +93,12 @@ def _fake_team(think: bool = True):
                             {"researcher": "researcher", "writer": "writer", "done": END})
     g.add_edge("researcher", "supervisor")
     g.add_edge("writer", "supervisor")
-    return g.compile(checkpointer=MemorySaver())
+    return g.compile(checkpointer=checkpointer or MemorySaver())
 
 
 # ---- real team -----------------------------------------------------------
 
-def _real_team(model: str | None = None):
+def _real_team(model: str | None = None, checkpointer=None):
     from langchain.agents import create_agent
     from langchain_core.messages import SystemMessage
     from langchain_openai import ChatOpenAI
@@ -141,12 +141,21 @@ def _real_team(model: str | None = None):
                             {"researcher": "researcher", "writer": "writer", "done": END})
     g.add_edge("researcher", "supervisor")
     g.add_edge("writer", "supervisor")
-    return g.compile(checkpointer=MemorySaver())
+    return g.compile(checkpointer=checkpointer or MemorySaver())
 
 
-def build_graph(fake: bool = False, model: str | None = None, think: bool = True):
+def build_graph(
+    fake: bool = False,
+    model: str | None = None,
+    think: bool = True,
+    checkpointer=None,
+):
     """Return a compiled supervisor team graph. ``fake=True`` needs no network."""
-    return _fake_team(think) if fake else _real_team(model)
+    return (
+        _fake_team(think, checkpointer)
+        if fake
+        else _real_team(model, checkpointer)
+    )
 
 
 def _make_llm(model: str | None = None):

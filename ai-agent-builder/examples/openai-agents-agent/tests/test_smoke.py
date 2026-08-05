@@ -788,12 +788,12 @@ async def test_compact_session_shrinks_and_reseeds():
     for msg in ("hi", "one", "two", "three"):
         async for _ in run_turn(msg, sid, fake=True):
             pass
-    key = (sid, True, None, True)
-    before = len(_history[key])
+    # history is keyed by session alone, so /model and /thinking cannot drop it
+    before = len(_history[sid])
 
     res = await compact_session(sid, fake=True)
     assert res["removed"] > 0
-    after = _history[key]
+    after = _history[sid]
     assert len(after) < before
     assert res["summary"] in after[0]["content"]   # summary seeds the thread
     assert after[1].get("role") == "user"           # tail begins on a user msg
@@ -1378,3 +1378,29 @@ def test_safe_id_blocks_traversal_and_caps_length(tmp_path, monkeypatch):
     assert written, "no transcript written"
     for path in written:
         assert path.parent == tmp_path  # nothing escaped into a subdirectory
+
+
+async def test_model_switch_keeps_the_conversation():
+    """`/model` and `/thinking` rebuild the agent, not the conversation.
+
+    Both used to be part of the state cache key, so switching either started an
+    empty history mid-conversation (and switching back resurrected the
+    abandoned one) — silent data loss from a command whose help text promises
+    the change applies to "the next query".
+    """
+    from openai_agents_agent.adapter import reset_session, run_turn
+
+    sid = "keeps-history"
+    reset_session(sid)
+    async for _ in run_turn("my name is Bob", sid, fake=True):
+        pass
+    async for _ in run_turn("recall it?", sid, fake=True, model="gpt-4o"):        # /model
+        pass
+    async for _ in run_turn("still?", sid, fake=True, model="gpt-4o", think=False):  # /thinking
+        pass
+
+    from openai_agents_agent import adapter
+
+    assert len(adapter._history.get(sid) or []) >= 3, "a settings switch dropped the history"
+    reset_session(sid)
+    assert not adapter._history.get(sid), "/new must still clear the conversation"
