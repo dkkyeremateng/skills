@@ -84,6 +84,7 @@ The interface table above is the Python track. The **TypeScript track** (Vercel 
 
 - Run checklist **pass 2** (`references/checklist.md` §4–6) against the code — name alignment, data-flow, format-string traps.
 - Offline proof (no API keys): `pytest tests/ -q` passes AND `python -m <pkg>.main --prompt "hi" --fake` prints a deterministic answer, exit 0.
+- The scaffolds ship a **state-transition matrix** (`tests/test_transitions.py`): turns across a model switch, thinking toggle, reset, compaction and cancellation, plus session isolation and odd prompts. Keep it and extend it for any state the agent adds — single-turn tests do not catch transition bugs, which is where every defect found in these scaffolds has lived.
 - If keys or a local endpoint are available, run one real end-to-end turn.
 - For TUIs: one message round-trip via the Textual pilot test or the app's `--once` flag.
 - If evaluation was requested: agent-specific `eval/dataset.jsonl` + a harness run (`references/evaluation-guide.md`).

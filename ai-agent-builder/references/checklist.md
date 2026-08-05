@@ -49,6 +49,12 @@ State explicitly in your final report that both passes were performed and what, 
 - [ ] Headless fake run works: `python -m <pkg>.main --prompt "hi" --fake` → deterministic final answer, exit 0.
 - [ ] If keys/endpoint available: one real end-to-end turn exercised.
 - [ ] TUI (if delivered): one message round-trip verified (Textual pilot test or `--prompt` equivalence).
+- [ ] **State transitions covered** (`tests/test_transitions.py`): a turn after a model switch, a
+      thinking toggle, a reset, a compaction, and a cancelled turn; sessions stay isolated; odd
+      prompts still end in exactly one terminal event. Single-turn tests pass straight through this
+      whole class of bug — every defect found reviewing these scaffolds lived in a transition, not
+      in a turn. Keep the matrix when you copy a scaffold, and extend it with any new state your
+      agent adds. Note it asserts liveness; assert continuity separately where history must survive.
 - [ ] Eval harness (if requested): `eval/dataset.jsonl` is agent-specific, not the scaffold placeholder; the right scorers are used (trajectory for tool-path correctness, llm_judge for synthesis); CI floor set from a baseline if gating (evaluation-guide.md).
 - [ ] Observability (if tracing requested): `[tracing]` extra installed, `AGENT_TRACING`/`OTEL_EXPORTER_OTLP_*` documented, one primary tracer chosen (observability-guide.md).
 - [ ] Deployment (if requested): image builds, `docker run ... --prompt "hi" --fake` exits 0, no secret baked into the image, TUI not containerized; horizontal scaling has sticky sessions or a shared store (deployment-guide.md).
