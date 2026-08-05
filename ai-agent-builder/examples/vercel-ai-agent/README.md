@@ -127,3 +127,30 @@ Secrets come from env at run time (`.env` is excluded from the image). See
 - **`src/main.ts`** — the REPL and headless CLI; swap the REPL for an Ink TUI or
   a FastAPI-style HTTP server without touching the adapter.
 - **`eval/dataset.jsonl`** — evaluation cases for your own agent behavior.
+
+## Signing in
+
+Credentials come from `.env` by default. To switch provider or model without
+editing it or restarting:
+
+```bash
+node dist/main.js --login openai        # prompts for the key (echo off), stores it 0600
+node dist/main.js --login               # list what's stored; the active one is marked
+node dist/main.js --logout              # stop using it (stays stored — logging back in is free)
+node dist/main.js --logout openai       # delete it
+```
+
+In the interactive UI the same thing is `/login`, `/logout`, and `/config`
+(which names where the effective endpoint came from).
+
+Resolution is **explicit argument → stored credential → `OPENAI_*` env**, so an
+agent configured purely through `.env` is unaffected. A stored credential
+supplies its endpoint and key together — never one from the store and the other
+from the environment. If its key is indirect (`$VAR`, `!cmd`) and resolves to
+nothing, the agent uses a placeholder rather than reaching for `OPENAI_API_KEY`,
+and `/config` marks the credential `key unresolved` so the cause is visible
+instead of arriving as an opaque 401.
+
+Stored secrets are masked in anything the agent prints — error lines, the
+transcript, `/export`, headless stderr — since provider SDKs echo the key back
+in some failure modes.

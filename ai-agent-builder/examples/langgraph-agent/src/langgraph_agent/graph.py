@@ -68,10 +68,12 @@ def _make_llm(model: str | None = None):
     from langchain_openai import ChatOpenAI
     from pydantic import SecretStr
 
-    base_url = os.environ.get("OPENAI_API_BASE") or None
-    api_key = os.environ.get("OPENAI_API_KEY") or ("dummy" if base_url else None)
+    from . import auth
+
+    # explicit arg -> stored credential (/login) -> OPENAI_* env. See auth.resolve.
+    name, base_url, api_key = auth.resolve(model)
     return ChatOpenAI(
-        model=model or os.environ.get("OPENAI_MODEL") or "gpt-4.1-mini",
+        model=name,
         base_url=base_url,
         api_key=SecretStr(api_key) if api_key else None,
         # langchain-openai only auto-enables usage on streamed chunks for the

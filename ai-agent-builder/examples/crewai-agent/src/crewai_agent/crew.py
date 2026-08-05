@@ -66,8 +66,10 @@ def _make_llm(fake: bool = False, model: str | None = None) -> BaseLLM:
     """
     if fake:
         return FakeLLM(model="fake-llm")
-    model = model or os.environ.get("OPENAI_MODEL") or DEFAULT_MODEL
-    base_url = os.environ.get("OPENAI_API_BASE") or None
+    from . import auth
+
+    # explicit arg -> stored credential (/login) -> OPENAI_* env. See auth.resolve.
+    model, base_url, api_key = auth.resolve(model, default_model=DEFAULT_MODEL)
     if base_url:
         # Any OpenAI-compatible endpoint (llama.cpp / Ollama / vLLM / LM Studio /
         # hosted proxies). provider="openai" routes to the native OpenAI SDK path
@@ -77,9 +79,9 @@ def _make_llm(fake: bool = False, model: str | None = None) -> BaseLLM:
             model=model.removeprefix("openai/"),
             provider="openai",
             base_url=base_url,
-            api_key=os.environ.get("OPENAI_API_KEY") or "dummy",
+            api_key=api_key or "dummy",
         )
-    return LLM(model=model, api_key=os.environ.get("OPENAI_API_KEY"))
+    return LLM(model=model, api_key=api_key)
 
 
 def build_crew(fake: bool = False, model: str | None = None) -> Crew:

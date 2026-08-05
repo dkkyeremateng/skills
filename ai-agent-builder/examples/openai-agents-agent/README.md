@@ -172,3 +172,30 @@ over HTTP, add the FastAPI layer from `references/interface-guide.md` § API. Se
 - **`src/openai_agents_agent/tui.py`** — Textual app; add sidebars, tabs, or
   modals per `references/interface-guide.md`.
 - **`eval/dataset.jsonl`** — evaluation cases for your own agent behavior.
+
+## Signing in
+
+Credentials come from `.env` by default. To switch provider or model without
+editing it or restarting:
+
+```bash
+python -m openai_agents_agent.main --login openai        # prompts for the key (echo off), stores it 0600
+python -m openai_agents_agent.main --login               # list what's stored; the active one is marked
+python -m openai_agents_agent.main --logout              # stop using it (stays stored — logging back in is free)
+python -m openai_agents_agent.main --logout openai       # delete it
+```
+
+In the interactive UI the same thing is `/login`, `/logout`, and `/config`
+(which names where the effective endpoint came from).
+
+Resolution is **explicit argument → stored credential → `OPENAI_*` env**, so an
+agent configured purely through `.env` is unaffected. A stored credential
+supplies its endpoint and key together — never one from the store and the other
+from the environment. If its key is indirect (`$VAR`, `!cmd`) and resolves to
+nothing, the agent uses a placeholder rather than reaching for `OPENAI_API_KEY`,
+and `/config` marks the credential `key unresolved` so the cause is visible
+instead of arriving as an opaque 401.
+
+Stored secrets are masked in anything the agent prints — error lines, the
+transcript, `/export`, headless stderr — since provider SDKs echo the key back
+in some failure modes.

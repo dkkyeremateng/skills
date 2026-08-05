@@ -19,6 +19,7 @@ import { compactSession, runTurn } from "./adapter.js";
 import { costUsd } from "./pricing.js";
 import { listSessions, logTurn } from "./sessions.js";
 import { shutdownTracing, traced } from "./tracing.js";
+import * as auth from "./auth.js";
 
 interface CliOpts {
   fake: boolean;
@@ -53,7 +54,9 @@ async function headless(prompt: string, session: string, o: CliOpts, tracePath?:
       process.stderr.write(`• tokens: in ${e.tokensIn} / out ${e.tokensOut}${dollars}\n`);
     } else if (e.kind === "final") final = e.text;
     else if (e.kind === "error") {
-      process.stderr.write(`error: ${e.text}\n`);
+      // Mask any stored secret the provider echoed back into the message before
+      // it reaches stderr and, from there, the CI log.
+      process.stderr.write(`error: ${auth.redact(e.text)}\n`);
       return 1;
     }
   }
@@ -125,10 +128,100 @@ async function repl(session: string, o: CliOpts): Promise<void> {
         if (wrote) process.stdout.write("\n");
         else process.stdout.write(`${e.text}\n`);
         logTurn(session, line, e.text);
-      } else if (e.kind === "error") process.stdout.write(`\x1b[31merror: ${e.text}\x1b[0m\n`);
+      } else if (e.kind === "error") process.stdout.write(`\x1b[31merror: ${auth.redact(e.text)}\x1b[0m\n`);
     }
   }
   rl.close();
+}
+
+/**
+ * `--login NAME` stores a key; `--login ""` lists what's stored.
+ *
+ * The key is read from stdin with echo OFF so it never lands in shell history,
+ * a scroll buffer, or a screen recording.
+ */
+async function handleLogin(name: string): Promise<void> {
+  if (!name) {
+    const stored = auth.providers();
+    const current = auth.active();
+    if (stored.length === 0) {
+      process.stdout.write("no stored credentials — `--login NAME` to add one\n");
+      process.stdout.write("falling back to OPENAI_API_KEY / OPENAI_API_BASE\n");
+      return;
+    }
+    process.stdout.write("stored credentials:\n");
+    for (const n of stored) process.stdout.write(`  ${n}${n === current ? "  <- active" : ""}\n`);
+    return;
+  }
+  if (auth.providers().includes(name)) {
+    auth.activate(name);
+    process.stdout.write(`signed in: ${name}\n`);
+    return;
+  }
+  const key = (await promptSecret(`API key for ${name}: `)).trim();
+  if (!key) {
+    process.stderr.write("no key entered\n");
+    process.exitCode = 1;
+    return;
+  }
+  auth.setCredential(name, {
+    type: "api_key",
+    key,
+    base_url: process.env.OPENAI_API_BASE || "",
+    model: process.env.OPENAI_MODEL || "",
+  });
+  process.stdout.write(`signed in: ${name}  ->  ${auth.authFile()}\n`);
+}
+
+async function handleLogout(name: string): Promise<void> {
+  if (name) {
+    process.stdout.write(auth.forget(name) ? `removed credential: ${name}\n` : `no such provider: ${name}\n`);
+    return;
+  }
+  const current = auth.active();
+  process.stdout.write(
+    auth.deactivate()
+      ? `signed out of ${current} (still stored — \`--login ${current}\` to switch back)\n`
+      : "not signed in\n",
+  );
+}
+
+/** Read a line with terminal echo disabled. */
+function promptSecret(label: string): Promise<string> {
+  return new Promise((resolve) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+    process.stdout.write(label);
+    const stdin = process.stdin as NodeJS.ReadStream & { isTTY?: boolean };
+    const wasRaw = stdin.isTTY === true;
+    if (wasRaw) stdin.setRawMode?.(true);
+    let buf = "";
+    const onData = (chunk: Buffer) => {
+      const ch = chunk.toString("utf8");
+      if (ch === "\r" || ch === "\n" || ch === "\u0004") {
+        if (wasRaw) stdin.setRawMode?.(false);
+        stdin.off("data", onData);
+        process.stdout.write("\n");
+        rl.close();
+        resolve(buf);
+      } else if (ch === "\u0003") {   // Ctrl+C
+        if (wasRaw) stdin.setRawMode?.(false);
+        stdin.off("data", onData);
+        rl.close();
+        resolve("");
+      } else if (ch === "\u007f") {   // backspace
+        buf = buf.slice(0, -1);
+      } else {
+        buf += ch;
+      }
+    };
+    if (wasRaw) {
+      stdin.on("data", onData);
+    } else {
+      // Not a TTY (piped/CI): no echo to suppress, and readline/promises'
+      // `question` returns a promise rather than taking a callback.
+      void rl.question("").then((answer) => { rl.close(); resolve(answer); });
+    }
+  });
 }
 
 async function main(): Promise<void> {
@@ -142,8 +235,14 @@ async function main(): Promise<void> {
       trace: { type: "string" },
       "list-sessions": { type: "boolean", default: false },
       resume: { type: "string" },
+      login: { type: "string" },
+      logout: { type: "string" },
     },
   });
+  // Credential subcommands are model-free early exits: they must never build an
+  // agent or need a key of their own. Pass an empty value to list.
+  if (values.login !== undefined) return handleLogin(values.login);
+  if (values.logout !== undefined) return handleLogout(values.logout);
   if (values["list-sessions"]) {
     const found = listSessions();
     if (found.length === 0) process.stdout.write("no saved sessions\n");

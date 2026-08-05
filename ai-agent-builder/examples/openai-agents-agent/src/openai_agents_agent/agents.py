@@ -124,18 +124,26 @@ class _FakeModel(Model):
 def _real_model(model: str | None = None):
     """A model for cloud OpenAI or any OpenAI-compatible endpoint.
 
-    Cloud: return the model-name string (the SDK's default client reads
-    `OPENAI_API_KEY`). With `OPENAI_API_BASE` set, wrap a custom `AsyncOpenAI`
-    client in `OpenAIChatCompletionsModel` (Chat Completions is the most widely
-    supported surface across proxies/local servers).
+    Env-only cloud setup: return the model-name string and let the SDK's default
+    client read `OPENAI_API_KEY` itself. A custom endpoint OR a stored credential
+    gets an explicit `AsyncOpenAI` wrapped in `OpenAIChatCompletionsModel` (Chat
+    Completions is the most widely supported surface across proxies and local
+    servers).
     """
-    name = model or os.environ.get("OPENAI_MODEL") or "gpt-4.1-mini"
-    base_url = os.environ.get("OPENAI_API_BASE")
-    if base_url:
+    from . import auth
+
+    # explicit arg -> stored credential (/login) -> OPENAI_* env. See auth.resolve.
+    name, base_url, api_key = auth.resolve(model)
+    # A stored key MUST be handed to an explicit client. Returning the bare model
+    # name here would let the SDK's default client read OPENAI_API_KEY from the
+    # environment instead — silently ignoring the credential the user just logged
+    # in with, and 401-ing on the wrong one.
+    if base_url or auth.get():
         from openai import AsyncOpenAI
 
         client = AsyncOpenAI(
-            base_url=base_url, api_key=os.environ.get("OPENAI_API_KEY") or "dummy"
+            api_key=api_key or auth.PLACEHOLDER_KEY,
+            **({"base_url": base_url} if base_url else {}),
         )
         return OpenAIChatCompletionsModel(model=name, openai_client=client)
     return name

@@ -29,6 +29,9 @@ scaffold, not generated from scratch. Out of the box it includes:
   with a zero-dependency local backend that recalls facts across sessions.
 - **Local & self-hosted model support** — point `OPENAI_API_BASE` at Ollama,
   llama.cpp, LM Studio, vLLM, or any OpenAI-compatible proxy.
+- **Runtime sign-in** — a `/login` command (and `--login` on the CLI) backed by a
+  `0600` credential store, so switching provider or model needs no `.env` edit and
+  no restart. The store outranks `OPENAI_*`, which stay as the fallback.
 - **A Dockerfile** for containerized deployment.
 
 ## How to use it
@@ -106,6 +109,7 @@ ai-agent-builder/
 │   ├── observability-guide.md   # tracing / token & cost tracking
 │   ├── memory-guide.md          # session vs long-term memory
 │   ├── structured-store-guide.md # queryable records (ingest → filter by field)
+│   ├── auth-login-guide.md      # credential store + /login (ships; OAuth is opt-in)
 │   ├── deployment-guide.md      # containerization & hosting
 │   └── checklist.md             # pre/post-code verification
 └── examples/                    # complete, tested scaffolds (the starting points)
@@ -124,7 +128,11 @@ it directly if you'd rather start by hand than through the skill.
 ## Notes
 
 - **API keys stay in the environment.** Every scaffold loads config from `.env`
-  and ships a `.env.example`; nothing is hardcoded. `--fake` needs no key at all.
+  and ships a `.env.example`; nothing is hardcoded. `--fake` needs no key at all. `/login`
+  moves credentials into a `0600` file under your home directory that is never
+  exported to child processes; the environment stays as the fallback. Stored
+  secrets are masked in everything the agent prints, so a provider that echoes
+  your key back in a 401 doesn't leak it into the transcript or a CI log.
 - **Security defaults are conservative.** Shell/code-execution and destructive
   tools are omitted unless you explicitly ask, and are sandboxed or gated behind
   human approval when you do.

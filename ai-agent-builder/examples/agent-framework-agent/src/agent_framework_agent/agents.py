@@ -97,8 +97,10 @@ class _FakeChatClient(BaseChatClient):
 def _real_client(model: str | None = None):
     from agent_framework.openai import OpenAIChatCompletionClient
 
-    model = model or os.environ.get("OPENAI_MODEL") or "gpt-4.1-mini"
-    base_url = os.environ.get("OPENAI_API_BASE")
+    from . import auth
+
+    # explicit arg -> stored credential (/login) -> OPENAI_* env. See auth.resolve.
+    model, base_url, api_key = auth.resolve(model)
     if base_url:
         # Local endpoints (llama.cpp / Ollama / LM Studio) or hosted proxies
         # (OpenRouter, Together, Groq, vLLM serve). The key defaults to "dummy"
@@ -106,11 +108,9 @@ def _real_client(model: str | None = None):
         return OpenAIChatCompletionClient(
             model=model,
             base_url=base_url,
-            api_key=os.environ.get("OPENAI_API_KEY") or "dummy",
+            api_key=api_key or "dummy",
         )
-    return OpenAIChatCompletionClient(
-        model=model, api_key=os.environ.get("OPENAI_API_KEY") or ""
-    )
+    return OpenAIChatCompletionClient(model=model, api_key=api_key or "")
 
 
 def build_agent(fake: bool = False, model: str | None = None, think: bool = True) -> Agent:

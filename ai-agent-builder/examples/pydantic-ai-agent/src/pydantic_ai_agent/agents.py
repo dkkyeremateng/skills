@@ -39,20 +39,22 @@ TOOLS = [word_count, current_date]
 def _real_model(model: str | None = None):
     """An OpenAIChatModel for OpenAI or any OpenAI-compatible server.
 
-    Reads `OPENAI_MODEL` / `OPENAI_API_KEY` / optional `OPENAI_API_BASE`; the key
-    defaults to `"dummy"` when a base URL is set (local servers ignore it).
+    Credentials resolve through `auth.resolve`: an explicit argument, then the
+    stored credential (`/login`), then `OPENAI_MODEL` / `OPENAI_API_KEY` /
+    `OPENAI_API_BASE`. The key defaults to `"dummy"` when a base URL is set
+    (local servers ignore it).
     """
     from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.providers.openai import OpenAIProvider
 
-    name = model or os.environ.get("OPENAI_MODEL") or "gpt-4.1-mini"
-    base_url = os.environ.get("OPENAI_API_BASE")
+    from . import auth
+
+    # explicit arg -> stored credential (/login) -> OPENAI_* env. See auth.resolve.
+    name, base_url, api_key = auth.resolve(model)
     if base_url:
-        provider = OpenAIProvider(
-            base_url=base_url, api_key=os.environ.get("OPENAI_API_KEY") or "dummy"
-        )
+        provider = OpenAIProvider(base_url=base_url, api_key=api_key or "dummy")
     else:
-        provider = OpenAIProvider(api_key=os.environ.get("OPENAI_API_KEY") or "")
+        provider = OpenAIProvider(api_key=api_key or "")
     return OpenAIChatModel(name, provider=provider)
 
 
