@@ -116,8 +116,11 @@ def _config_line(fake: bool, session_id: str | None = None, override: str | None
     if fake:
         endpoint, model = "offline", "scripted-fake"
     else:
-        model, base_url, _key = auth.resolve(override, default_model=DEFAULT_MODEL)
-        endpoint = base_url or "https://api.openai.com/v1"
+        # The display pair, not resolve(): the header must name the endpoint the
+        # turn actually uses (credential first, env second — never a bare
+        # OPENAI_API_BASE read), and rendering it must not expand the key.
+        model = auth.display_model(override, default_model=DEFAULT_MODEL)
+        endpoint = auth.display_endpoint()
     t = Text()
     t.append(" Endpoint: ", style="dim")
     t.append(endpoint, style="bold blue")

@@ -37,6 +37,15 @@ DEFAULT_TIER = "default"
 #: client silently falls back to `OPENAI_API_KEY`. See `resolve`.
 PLACEHOLDER_KEY = "dummy"
 
+#: Where the OpenAI-compatible lane goes when neither a credential nor
+#: `OPENAI_API_BASE` names an endpoint. Displayed, never sent — the SDK holds its
+#: own copy. Named once so the header, `/config` and any new display path cannot
+#: disagree about what "the default" is. An agent that adds a SECOND provider
+#: lane (a native Anthropic/Gemini client, not an OpenAI-compatible gateway) must
+#: replace this with a per-provider lookup: showing OpenAI's URL while the
+#: request goes to `api.anthropic.com` names the one endpoint it never reaches.
+DEFAULT_ENDPOINT = "https://api.openai.com/v1"
+
 #: (stat key, parsed store) for the most recent read. See `load`.
 _CACHE: tuple[tuple[str, int, int], dict[str, Any]] | None = None
 
@@ -250,6 +259,35 @@ def display_model(
     return model or stored or os.environ.get("OPENAI_MODEL") or default_model
 
 
+def display_endpoint(tier: str = DEFAULT_TIER) -> str:
+    """The endpoint the client would be built against, resolving no key.
+
+    `display_model`'s twin, and for the same two reasons. It must agree with
+    `resolve` — an interface that reads `OPENAI_API_BASE` on its own prints
+    `https://api.openai.com/v1` while the turn goes to whatever the stored
+    credential pins, i.e. the one endpoint the request never reaches — and it
+    must not expand the key, because the header repaints on every `/login`,
+    `/logout` and model switch and a `!command` helper would spawn a subprocess
+    on the UI thread each time. The endpoint never depends on the key.
+
+    That guarantee covers the *key* only. A credential whose `base_url` is
+    itself a `!command` still expands here, costing one subprocess per repaint —
+    bounded, because this renders on user actions rather than on the status
+    bar's 0.1s timer, but not free. Endpoints are rarely secret; if one has to
+    be, prefer `$VAR` (a free environment lookup) over a helper command.
+
+    Bare (no `(auth.json: …)` provenance) so it fits a one-line header;
+    `endpoint_label` wraps it for `/config`, where naming the winner is the point.
+    """
+    cred = get(tier)
+    if cred:
+        # The credential's own endpoint, never the environment's: the two halves
+        # of the pair travel together (see `resolve`). An empty `base_url` means
+        # the credential accepts the lane's default.
+        return resolve_value(str(cred.get("base_url", ""))) or DEFAULT_ENDPOINT
+    return os.environ.get("OPENAI_API_BASE") or DEFAULT_ENDPOINT
+
+
 def key_unresolved(tier: str = DEFAULT_TIER) -> bool:
     """True when a credential is active but its key expands to nothing.
 
@@ -267,16 +305,20 @@ def endpoint_label(tier: str = DEFAULT_TIER) -> str:
 
     A stored value silently outranking an env var (or the reverse) looks
     authoritative while doing nothing; naming the winner makes that visible.
+
+    The endpoint itself comes from `display_endpoint`, so `/config` and the
+    header can only ever differ in the provenance suffix — two independent
+    resolutions would eventually disagree, and then neither can be trusted.
     """
-    _model, base_url, _key = resolve(tier=tier)
+    endpoint = display_endpoint(tier)
     if get(tier):
-        label = f"{base_url or 'https://api.openai.com/v1'}  (auth.json: {active(tier)})"
+        label = f"{endpoint}  (auth.json: {active(tier)})"
         if key_unresolved(tier):
             label += "  [key unresolved — check its $VAR, or sign in again]"
         return label
     if os.environ.get("OPENAI_API_BASE"):
-        return f"{base_url}  (env OPENAI_API_BASE)"
-    return "https://api.openai.com/v1  (default)"
+        return f"{endpoint}  (env OPENAI_API_BASE)"
+    return f"{endpoint}  (default)"
 
 
 # --- writing -----------------------------------------------------------------

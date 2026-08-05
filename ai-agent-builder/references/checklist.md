@@ -39,6 +39,8 @@ State explicitly in your final report that both passes were performed and what, 
 - [ ] Every delegating agent's prompt enumerates its delegates and includes one concrete example call (prompting-guide.md §2).
 - [ ] Framework-specific wiring: CrewAI task `context=[...]` chains match the intended data flow; LangGraph conditional-edge maps cover every routing value the prompt allows (including the terminal one); Microsoft Agent Framework `as_tool()` agents have routing-quality `description=`; Pydantic AI delegating tools pass `usage=ctx.usage` and (if used) `output_type=` validates the returned shape; OpenAI Agents SDK handoffs are listed in `handoffs=[...]` with distinctive `handoff_description`.
 
+- [ ] Credential display agrees with the client: every status surface (TUI header, `/config`, CLI banner) takes its endpoint from `auth.display_endpoint()` / `displayEndpoint()` — never a direct `OPENAI_API_BASE` read, a hardcoded `https://api.openai.com/v1`, or a `resolve()` call (which expands the key on a render path) — and `/login`, `/logout` and the model picker each repaint the header. A wrong endpoint in the header has no failing request behind it, so only an equivalence test catches it (auth-login-guide.md → Surfaces).
+
 ### 5. Data flow between agents
 - [ ] For every parent→child edge: the parent's prompt instructs it to capture its own tool outputs (filenames, IDs, URLs) and embed them verbatim in the delegation instructions.
 - [ ] No literal `{`/`}` in interpolated prompt strings without doubling (prompting-guide.md §7); every remaining single-brace placeholder is supplied at runtime.

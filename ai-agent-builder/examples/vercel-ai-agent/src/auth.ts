@@ -30,6 +30,17 @@ export const DEFAULT_TIER = "default";
  */
 export const PLACEHOLDER_KEY = "dummy";
 
+/**
+ * Where the OpenAI-compatible lane goes when neither a credential nor
+ * OPENAI_API_BASE names an endpoint. Displayed, never sent — the SDK holds its
+ * own copy. Named once so every display path agrees on what "the default" is. An
+ * agent that adds a SECOND provider lane (a native Anthropic/Gemini client, not
+ * an OpenAI-compatible gateway) must replace this with a per-provider lookup:
+ * showing OpenAI's URL while the request goes to api.anthropic.com names the one
+ * endpoint it never reaches.
+ */
+export const DEFAULT_ENDPOINT = "https://api.openai.com/v1";
+
 export interface Credential {
   type?: string;
   key?: string;
@@ -225,6 +236,30 @@ export function resolve(model?: string, tier = DEFAULT_TIER, defaultModel = "gpt
 }
 
 /**
+ * The endpoint the client would be built against, resolving no key.
+ *
+ * `displayModel`'s twin, and for the same two reasons. It must agree with
+ * `resolve` — a UI that reads OPENAI_API_BASE on its own prints
+ * https://api.openai.com/v1 while the turn goes to whatever the stored
+ * credential pins, i.e. the one endpoint the request never reaches — and it must
+ * not expand the key, since a repaint would spawn a subprocess per `!command`
+ * helper. The endpoint never depends on the key.
+ *
+ * That guarantee covers the *key* only. A credential whose `base_url` is itself
+ * a `!command` still expands here, costing one subprocess per repaint —
+ * bounded, because this renders on user actions rather than on a timer, but not
+ * free. Endpoints are rarely secret; if one has to be, prefer `$VAR` (a free
+ * environment lookup) over a helper command.
+ */
+export function displayEndpoint(tier = DEFAULT_TIER): string {
+  const cred = get(tier);
+  // The credential's own endpoint, never the environment's: the two halves of
+  // the pair travel together (see `resolve`).
+  if (Object.keys(cred).length > 0) return resolveValue(cred.base_url || "") || DEFAULT_ENDPOINT;
+  return process.env.OPENAI_API_BASE || DEFAULT_ENDPOINT;
+}
+
+/**
  * True when a credential is active but its key expands to nothing — usually an
  * unset `$VAR`, or a `!command` helper blocked because VERCEL_AI_AUTH_ALLOW_EXEC
  * is off. `resolve` substitutes PLACEHOLDER_KEY rather than falling through to
@@ -235,15 +270,20 @@ export function keyUnresolved(tier = DEFAULT_TIER): boolean {
   return Object.keys(cred).length > 0 && !resolveValue(cred.key || "");
 }
 
-/** Where the effective endpoint came from, for the `/config` command. */
+/**
+ * Where the effective endpoint came from, for the `/config` command. The
+ * endpoint itself comes from `displayEndpoint`, so `/config` and any status line
+ * can only differ in the provenance suffix — two independent resolutions would
+ * eventually disagree, and then neither can be trusted.
+ */
 export function endpointLabel(tier = DEFAULT_TIER): string {
-  const { baseURL } = resolve(undefined, tier);
+  const endpoint = displayEndpoint(tier);
   if (Object.keys(get(tier)).length > 0) {
-    const label = `${baseURL || "https://api.openai.com/v1"}  (auth.json: ${active(tier)})`;
+    const label = `${endpoint}  (auth.json: ${active(tier)})`;
     return keyUnresolved(tier) ? `${label}  [key unresolved — check its $VAR, or sign in again]` : label;
   }
-  if (process.env.OPENAI_API_BASE) return `${baseURL}  (env OPENAI_API_BASE)`;
-  return "https://api.openai.com/v1  (default)";
+  if (process.env.OPENAI_API_BASE) return `${endpoint}  (env OPENAI_API_BASE)`;
+  return `${endpoint}  (default)`;
 }
 
 // --- writing -----------------------------------------------------------------
