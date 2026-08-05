@@ -67,8 +67,10 @@ def _headless(
             elif ev.kind == "error":
                 print(f"error: {ev.text}", file=sys.stderr)
                 return 1
-        if final is None:
-            print("error: stream ended without a final event", file=sys.stderr)
+        if final is None or not final.strip():
+            # No final event, or a blank one: exiting 0 with empty stdout would
+            # let CI (and the eval harness) score a broken turn as a pass.
+            print("error: no answer produced for this turn", file=sys.stderr)
             return 1
         sessions.log_turn(session_id, prompt, final)
         if trace_path is not None:

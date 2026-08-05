@@ -62,3 +62,35 @@ async def test_tool_panels_are_not_replayed_from_earlier_turns():
     await _turn("second", "delegation-tools")
     third = await _turn("third", "delegation-tools")
     assert third["tools"] == ["web_search"], third["tools"]
+
+
+def test_answer_is_never_blank_when_no_specialist_ran():
+    """The supervisor can route straight to "done" without the writer running.
+
+    Returning "" there would print an empty line and exit 0, sailing past the
+    headless "did we get an answer?" check — the very thing that check exists
+    to catch.
+    """
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from langgraph_supervisor_agent.adapter import _answer_from
+
+    answer = _answer_from(
+        [HumanMessage(content="hi"), AIMessage(content="[supervisor] route -> done")]
+    )
+    assert answer.strip(), "blank answer would score as a pass"
+    assert "route ->" not in answer  # never the routing line itself
+
+
+def test_answer_handles_content_block_lists():
+    """Some providers return content blocks; their repr must not become the answer."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from langgraph_supervisor_agent.adapter import _answer_from
+
+    answer = _answer_from([
+        HumanMessage(content="q"),
+        AIMessage(content=[{"type": "text", "text": "hello "}, {"type": "text", "text": "world"}]),
+    ])
+    assert answer == "hello world"
+    assert "'type'" not in answer  # no raw dict repr leaked through

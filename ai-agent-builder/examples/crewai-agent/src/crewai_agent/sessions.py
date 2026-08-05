@@ -35,7 +35,10 @@ def store_dir() -> Path:
 def _safe_id(session_id: str) -> str:
     """A session id becomes a filename and is user input (``--session``,
     ``/resume``), so keep it inside the store dir: no separators, no traversal."""
-    return re.sub(r"[^A-Za-z0-9_.-]", "_", session_id).strip(".") or "session"
+    # Cap the length too: the ".jsonl" suffix pushes a long id past the 255-byte
+    # filename limit, and the resulting OSError would land *after* the model call
+    # was billed but *before* the answer was printed.
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", session_id).strip(".")[:120] or "session"
 
 
 def _session_file(session_id: str) -> Path:

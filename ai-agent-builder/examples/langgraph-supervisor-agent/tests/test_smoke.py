@@ -1309,3 +1309,24 @@ async def test_run_turn_survives_corrupt_memory_store(monkeypatch, tmp_path):
     events = [ev async for ev in run_turn("hello", "sess-corrupt", fake=True)]
     assert any(ev.kind == "final" for ev in events)
     assert not any(ev.kind == "error" for ev in events)
+
+
+def test_safe_id_blocks_traversal_and_caps_length(tmp_path, monkeypatch):
+    """A session id becomes a filename, and it is user input.
+
+    It must not escape the store dir, and it must not be long enough to raise
+    OSError on write — that error would land after the model call was billed
+    but before the answer was printed.
+    """
+    from langgraph_supervisor_agent import sessions
+
+    monkeypatch.setenv(sessions.ENV_VAR, str(tmp_path))
+    for hostile in ("a/b", "../../etc/passwd", "/abs/path", "..", ".", "", "x" * 300):
+        name = sessions._safe_id(hostile)
+        assert "/" not in name and name not in ("", ".", "..")
+        assert len(name) <= 120
+        sessions.log_turn(hostile, "q", "a")  # must not raise
+    written = list(tmp_path.glob("*.jsonl"))
+    assert written, "no transcript written"
+    for path in written:
+        assert path.parent == tmp_path  # nothing escaped into a subdirectory
