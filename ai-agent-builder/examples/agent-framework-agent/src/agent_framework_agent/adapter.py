@@ -63,19 +63,31 @@ THINK_TOOL = "think"  # the scratchpad tool; its calls render as 💭 reasoning
 _sessions: dict[tuple[str, bool, str | None, bool], tuple[Agent, AgentSession]] = {}
 
 
+#: The AgentSession carries the conversation, so it is cached per SESSION and
+#: reused by every agent built for it. The agent is rebuilt to change model or
+#: thinking; the conversation must survive that — pairing a fresh session with
+#: each rebuild made `/model` and `/thinking` silently start an empty history
+#: mid-conversation.
+_conversations: dict[str, AgentSession] = {}
+
+
 def _agent_for(session_id: str, fake: bool, model: str | None = None, think: bool = True):
     key = (session_id, fake, model, think)
     entry = _sessions.get(key)
     if entry is None:
         agent = build_agent(fake=fake, model=model, think=think)
-        entry = _sessions[key] = (agent, agent.create_session(session_id=session_id))
+        convo = _conversations.get(session_id)
+        if convo is None:
+            convo = _conversations[session_id] = agent.create_session(session_id=session_id)
+        entry = _sessions[key] = (agent, convo)
     return entry
 
 
 def reset_session(session_id: str, fake: bool = False) -> None:
-    """Drop the cached agent/session for a session so its conversation restarts."""
+    """Drop the cached agent *and* conversation so the next turn starts fresh."""
     for key in [k for k in _sessions if k[0] == session_id]:
         _sessions.pop(key, None)
+    _conversations.pop(session_id, None)
     _last_input.pop(session_id, None)
 
 

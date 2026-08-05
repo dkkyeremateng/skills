@@ -899,12 +899,18 @@ class AgentApp(App):
     # -- commands -----------------------------------------------------------
 
     def _new_conversation(self) -> None:
+        if self._busy:
+            # stream_response reads self.session_id when the turn ends, so
+            # switching it now would file that turn under the wrong session.
+            self._line("busy — wait for the current turn before /new", "dim red")
+            return
         # Drop the abandoned conversation's cached agent so its context is gone,
         # then switch to a fresh session id (its agent is built lazily, fresh).
         adapter.reset_session(self.session_id, self._fake)
         self.session_id = uuid4().hex[:8]
         self._reset_tokens()
         self._logview().remove_children()
+        self._queue.clear()  # queued against the old conversation
         self._pending.clear()
         self._line(f"new conversation: {self.session_id}", "dim")
         self._line(_READY, "dim")
@@ -990,6 +996,11 @@ class AgentApp(App):
             self._resume(name)
 
     def _resume(self, arg: str) -> None:
+        if self._busy:
+            # stream_response reads self.session_id when the turn ends, so
+            # switching it now would file that turn under the wrong session.
+            self._line("busy — wait for the current turn before /resume", "dim red")
+            return
         if not sessions.session_exists(arg):
             self._line(f"no such session: {arg} (see /sessions)", "dim red")
             return
@@ -1103,7 +1114,10 @@ class AgentApp(App):
         name = arg or "export.html"
         base = sessions.store_dir()
         base.mkdir(parents=True, exist_ok=True)
-        dest = base / name
+        # An export name is user input that becomes a path: an absolute one
+        # replaces the store entirely and ".." walks out of it. Keep it a plain
+        # filename inside the store.
+        dest = base / sessions._safe_id(name.rsplit("/", 1)[-1])
         try:
             if name.endswith(".jsonl"):
                 dest.write_text(

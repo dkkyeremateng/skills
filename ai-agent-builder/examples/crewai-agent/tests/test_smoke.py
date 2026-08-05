@@ -1028,3 +1028,4 @@ def test_safe_id_blocks_traversal_and_caps_length(tmp_path, monkeypatch):
     assert written, "no transcript written"
     for path in written:
         assert path.parent == tmp_path  # nothing escaped into a subdirectory
+

@@ -32,6 +32,8 @@ try:
 except Exception:  # pragma: no cover - older langchain-core
     get_usage_metadata_callback = None
 
+from langgraph.checkpoint.memory import MemorySaver
+
 from .events import AgentEvent, format_duration
 from .graph import build_graph, summarize_messages
 from .memory import get_memory, inject
@@ -42,17 +44,35 @@ _DEPTH = {"supervisor": 0, "researcher": 1, "writer": 1}
 _graphs: dict[tuple[str, bool, str | None, bool], Any] = {}
 
 
+#: One checkpointer per session, shared by every graph built for it. The graph
+#: must be rebuilt to change model or thinking; the team's conversation must
+#: not — keying history off those settings too made `/model` and `/thinking`
+#: silently start an empty thread mid-conversation.
+_checkpointers: dict[str, Any] = {}
+
+
+def _checkpointer_for(session_id: str):
+    saver = _checkpointers.get(session_id)
+    if saver is None:
+        saver = _checkpointers[session_id] = MemorySaver()
+    return saver
+
+
 def _graph_for(session_id: str, fake: bool, model: str | None, think: bool):
     key = (session_id, fake, model, think)
     if key not in _graphs:
-        _graphs[key] = build_graph(fake=fake, model=model, think=think)
+        _graphs[key] = build_graph(
+            fake=fake, model=model, think=think,
+            checkpointer=_checkpointer_for(session_id),
+        )
     return _graphs[key]
 
 
 def reset_session(session_id: str) -> None:
-    """Drop cached graphs for a session so its next turn starts fresh."""
+    """Drop the cached graphs *and* the conversation so the next turn is fresh."""
     for key in [k for k in _graphs if k[0] == session_id]:
         _graphs.pop(key, None)
+    _checkpointers.pop(session_id, None)
     _last_input.pop(session_id, None)
 
 

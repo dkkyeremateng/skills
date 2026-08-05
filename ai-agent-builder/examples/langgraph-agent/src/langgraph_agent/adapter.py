@@ -33,6 +33,8 @@ try:  # aggregates token usage across the model invocation(s) in the turn
 except Exception:  # pragma: no cover - older langchain-core
     get_usage_metadata_callback = None
 
+from langgraph.checkpoint.memory import MemorySaver
+
 from .events import AgentEvent, format_duration
 from .graph import build_graph, summarize_messages
 from .memory import get_memory, inject
@@ -40,26 +42,45 @@ from .pricing import context_cap
 
 AGENT_NAME = "Agent"  # single-agent scaffold: one name, depth stays 0
 
-# One compiled graph (each owning its MemorySaver) per
-# (session_id, fake, model, think) key — a model override or a thinking toggle
-# rebuilds so its next turn uses the new setting.
+# One compiled graph per (session_id, fake, model, think) key — a model override
+# or a thinking toggle rebuilds so its next turn uses the new setting. The
+# conversation itself lives in the session's shared checkpointer below, not here.
 _graphs: dict[tuple[str, bool, str | None, bool], Any] = {}
 
 _call_ids = itertools.count(1)  # fallback ids when the provider omits them
 
 
+#: One checkpointer per session, shared by every graph built for it. The graph
+#: itself must be rebuilt to change model or thinking, but the conversation must
+#: not: keying the history off those settings too made `/model` and `/thinking`
+#: silently start an empty thread mid-conversation (and switching back resurrect
+#: the abandoned one).
+_checkpointers: dict[str, Any] = {}
+
+
+def _checkpointer_for(session_id: str):
+    saver = _checkpointers.get(session_id)
+    if saver is None:
+        saver = _checkpointers[session_id] = MemorySaver()
+    return saver
+
+
 def _graph_for(session_id: str, fake: bool, model: str | None = None, think: bool = True):
     key = (session_id, fake, model, think)
     if key not in _graphs:
-        _graphs[key] = build_graph(fake=fake, model=model, think=think)
+        _graphs[key] = build_graph(
+            fake=fake, model=model, think=think,
+            checkpointer=_checkpointer_for(session_id),
+        )
     return _graphs[key]
 
 
 def reset_session(session_id: str) -> None:
-    """Drop any cached graph for ``session_id`` so its next turn starts with
-    fresh conversation memory (a brand-new MemorySaver). ``/new`` calls this."""
+    """Drop the cached graphs *and* the conversation for ``session_id`` so its
+    next turn starts fresh. ``/new`` calls this."""
     for key in [k for k in _graphs if k[0] == session_id]:
         _graphs.pop(key, None)
+    _checkpointers.pop(session_id, None)
     _last_input.pop(session_id, None)
 
 

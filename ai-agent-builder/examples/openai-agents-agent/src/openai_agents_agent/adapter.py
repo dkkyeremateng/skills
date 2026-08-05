@@ -53,14 +53,18 @@ THINK_TOOL = "think"  # the scratchpad tool; its calls render as 💭 reasoning
 # One Agent + its running input list per (session_id, fake, model, think). A
 # thinking toggle rebuilds so the next turn's toolset matches the setting.
 _sessions: dict[tuple[str, bool, str | None, bool], Agent] = {}
-_history: dict[tuple[str, bool, str | None, bool], list] = {}
+#: Conversation per SESSION, not per (session, fake, model, think): the agent
+#: is rebuilt to change model or thinking, but the conversation must survive
+#: that — keying it off those settings made `/model` and `/thinking` silently
+#: start an empty history mid-conversation.
+_history: dict[str, list] = {}
 
 
 def _agent_for(session_id: str, fake: bool, model: str | None = None, think: bool = True):
     key = (session_id, fake, model, think)
     if key not in _sessions:
         _sessions[key] = build_agent(fake=fake, model=model, think=think)
-        _history[key] = []
+        _history.setdefault(session_id, [])
     return key
 
 
@@ -68,7 +72,7 @@ def reset_session(session_id: str, fake: bool = False) -> None:
     """Drop the cached agent + history for a session so its conversation restarts."""
     for key in [k for k in _sessions if k[0] == session_id]:
         _sessions.pop(key, None)
-        _history.pop(key, None)
+        _history.pop(key[0], None)
     _last_input.pop(session_id, None)
 
 
@@ -126,7 +130,7 @@ async def compact_session(
     that tail. Returns ``{"removed", "kept", "summary"}``; ``removed == 0`` means
     there was too little history to be worth compacting (a no-op)."""
     key = (session_id, fake, model, think)
-    items = _history.get(key)
+    items = _history.get(key[0])
     if not items or len(items) <= keep_last + 1:
         return {"removed": 0, "kept": len(items or []), "summary": ""}
 
@@ -150,7 +154,7 @@ async def compact_session(
         summary = await summarize_messages(head, model=model)
 
     seed = {"role": "user", "content": f"Summary of the earlier conversation:\n{summary}"}
-    _history[key] = [seed, *tail]
+    _history[key[0]] = [seed, *tail]
     return {"removed": len(head), "kept": len(tail) + 1, "summary": summary}
 
 
@@ -233,7 +237,7 @@ async def run_turn(
         # Auto-compaction: if the previous turn's input reached the configured
         # fraction of the context window, compact before running this turn so the
         # context stays bounded. Works for any interface (headless, eval, service),
-        # not just the TUI's /compact command. This rewrites _history[key], so it
+        # not just the TUI's /compact command. This rewrites _history[key[0]], so it
         # runs before input_items is built from that history below.
         frac = _autocompact_fraction()
         if frac is not None:
@@ -248,7 +252,7 @@ async def run_turn(
                         f"auto-compacted {res['removed']} older message(s) — context "
                         f"was ~{round(prev / cap * 100)}% of the window",
                     )
-        input_items = _history[key] + [{"role": "user", "content": inject(recalled, user_msg)}]
+        input_items = _history[key[0]] + [{"role": "user", "content": inject(recalled, user_msg)}]
         result = Runner.run_streamed(agent, input_items)
         async for ev in result.stream_events():
             if isinstance(ev, RawResponsesStreamEvent):
@@ -307,7 +311,7 @@ async def run_turn(
                     text = _reasoning_text(getattr(ev.item, "raw_item", None))
                     if text:
                         yield AgentEvent("reasoning", text[:2000], agent=AGENT_NAME)
-        _history[key] = result.to_input_list()  # persist conversation for the next turn
+        _history[key[0]] = result.to_input_list()  # persist conversation for the next turn
         if not fake:
             u = result.context_wrapper.usage
             tokens_in = int(u.input_tokens or 0)

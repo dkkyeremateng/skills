@@ -37,7 +37,7 @@ _THINK_GUIDANCE = (
 )
 
 
-def _build_fake_graph(think: bool = True):
+def _build_fake_graph(think: bool = True, checkpointer=None):
     """Deterministic offline graph: a real compiled StateGraph + checkpointer."""
 
     def respond(state: MessagesState):
@@ -59,7 +59,7 @@ def _build_fake_graph(think: bool = True):
     g.add_node("respond", respond)
     g.add_edge(START, "respond")
     g.add_edge("respond", END)
-    return g.compile(checkpointer=MemorySaver())
+    return g.compile(checkpointer=checkpointer or MemorySaver())
 
 
 def _make_llm(model: str | None = None):
@@ -126,7 +126,7 @@ async def summarize_messages(messages, model: str | None = None) -> str:
     return resp.content if isinstance(resp.content, str) else str(resp.content)
 
 
-def _build_real_graph(model: str | None = None, think: bool = True):
+def _build_real_graph(model: str | None = None, think: bool = True, checkpointer=None):
     from langchain.agents import create_agent
 
     llm = _make_llm(model)
@@ -139,14 +139,27 @@ def _build_real_graph(model: str | None = None, think: bool = True):
         model=llm,
         tools=tools,
         system_prompt=system_prompt,
-        checkpointer=MemorySaver(),
+        checkpointer=checkpointer or MemorySaver(),
     )
 
 
-def build_graph(fake: bool = False, model: str | None = None, think: bool = True):
+def build_graph(
+    fake: bool = False,
+    model: str | None = None,
+    think: bool = True,
+    checkpointer=None,
+):
     """Return a compiled graph. ``fake=True`` needs no network or API key.
 
     ``think`` gates reasoning: in real mode it adds the `think` scratchpad tool
     (surfaced as 💭 panels) and its prompt guidance; in fake mode it shapes the
-    fake graph's scripted reasoning_content. Off in either mode → no 💭 trace."""
-    return _build_fake_graph(think) if fake else _build_real_graph(model, think)
+    fake graph's scripted reasoning_content. Off in either mode → no 💭 trace.
+
+    ``checkpointer`` lets the caller share one conversation across graphs built
+    with different settings — switching model or toggling thinking rebuilds the
+    graph, and a fresh checkpointer here would silently drop the history."""
+    return (
+        _build_fake_graph(think, checkpointer)
+        if fake
+        else _build_real_graph(model, think, checkpointer)
+    )

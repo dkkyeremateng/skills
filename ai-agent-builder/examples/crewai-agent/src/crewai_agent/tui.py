@@ -864,12 +864,18 @@ class AgentApp(App):
         if cmd == "/quit":
             self.exit(return_code=self._exit_code)
         elif cmd == "/new":
+            if self._busy:
+                # stream_response reads self.session_id when the turn ends, so
+                # switching it now would file that turn under the wrong session.
+                self._line("busy — wait for the current turn before /new", "dim red")
+                return
             # New conversation: fresh id + cleared log. A fresh crew is built per
             # turn, so there is no adapter/framework state to reset — but the TUI's
             # own token/ctx counters still must be zeroed, or the status bar keeps
             # showing the prior conversation's totals until the next turn.
             self.session_id = uuid4().hex[:8]
             self._pending.clear()
+            self._queue.clear()  # queued against the old conversation
             self._reset_tokens()
             self._logview().remove_children()
             self.query_one("#config", Static).update(
@@ -963,6 +969,11 @@ class AgentApp(App):
             self._resume(name)
 
     def _resume(self, arg: str) -> None:
+        if self._busy:
+            # stream_response reads self.session_id when the turn ends, so
+            # switching it now would file that turn under the wrong session.
+            self._line("busy — wait for the current turn before /resume", "dim red")
+            return
         if not sessions.session_exists(arg):
             self._line(f"no such session: {arg} (see /sessions)", "dim red")
             return
@@ -1073,7 +1084,10 @@ class AgentApp(App):
             self._line("nothing to export yet", "dim")
             return
         name = arg or "export.html"
-        dest = sessions.store_dir() / name
+        # An export name is user input that becomes a path: an absolute one
+        # replaces the store entirely and ".." walks out of it. Keep it a plain
+        # filename inside the store.
+        dest = sessions.store_dir() / sessions._safe_id(name.rsplit("/", 1)[-1])
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
             if name.endswith(".jsonl"):
