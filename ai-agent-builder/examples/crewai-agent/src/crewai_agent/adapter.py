@@ -10,9 +10,15 @@ of each turn and removed (``bus.off``) in a ``finally`` so nothing leaks
 between turns. The bus dispatches sync handlers on a thread pool, so arrival
 order is not guaranteed — tool_end is paired with its tool_start via CrewAI's
 ``started_event_id``, and duration comes from the framework's own
-``started_at``/``finished_at`` wall-clock pair. Turns never overlap here
-(exclusive TUI worker / one-shot CLI), so per-turn global subscription is
-safe; overlapping turns would cross-deliver each other's tool events.
+``started_at``/``finished_at`` wall-clock pair.
+
+Cancellation: ``kickoff()`` is synchronous, so it runs on a worker thread that
+cannot be killed, and CrewAI exposes no cancel API. An abandoned turn therefore
+signals a ``threading.Event``: ``emit`` goes quiet, the generator drops its bus
+handlers immediately, and the crew unwinds at its next ``step_callback`` /
+``task_callback`` boundary. Without that a cancelled turn kept spending tokens,
+still wrote to long-term memory, and held handlers on the process-global bus —
+where the *next* turn would receive the abandoned crew's tool events.
 The coarse ``step_callback``/``task_callback`` status events are kept as a
 fallback signal (the fake LLM answers without ever touching a tool).
 
@@ -29,7 +35,9 @@ the reasoning trace: neither the fake deterministic thought nor a real
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import threading
 import time
 from typing import Any, AsyncIterator, cast
 
@@ -89,6 +97,10 @@ def _usage(crew: Any) -> tuple[int, int, int]:
         return 0, 0, 0
 
 
+class _CrewCancelled(Exception):
+    """Raised inside the worker thread to unwind a crew whose turn was abandoned."""
+
+
 async def run_turn(
     user_msg: str, session_id: str, fake: bool = False, model: str | None = None,
     think: bool = True,
@@ -98,9 +110,22 @@ async def run_turn(
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
     starts: dict[str, float] = {}  # call_id -> monotonic start (duration fallback)
+    # Set when the consumer abandons the stream (Esc, or any early break). The
+    # worker thread cannot be killed, so this is how an abandoned crew is told
+    # to stop: emit() goes quiet and the crew unwinds at its next step boundary.
+    cancelled = threading.Event()
 
     def emit(ev: AgentEvent) -> None:
+        if cancelled.is_set():
+            # Also guards the loop itself: call_soon_threadsafe on a loop that
+            # has since closed raises, and this runs on the worker thread.
+            return
         loop.call_soon_threadsafe(queue.put_nowait, ev)
+
+    def _abort_if_cancelled() -> None:
+        """Unwind the crew from inside a callback once the turn is abandoned."""
+        if cancelled.is_set():
+            raise _CrewCancelled
 
     def _elapsed(ev: Any) -> float:
         """Prefer the framework's started_at/finished_at pair; fall back to our
@@ -169,12 +194,21 @@ async def run_turn(
                     "Planning the crew's approach to the request.",
                     agent=planner,
                 ))
-            crew.step_callback = lambda step: emit(
-                AgentEvent("status", f"step: {type(step).__name__}")
-            )
-            crew.task_callback = lambda out: emit(
-                AgentEvent("status", f"task done: {out.description[:60]}")
-            )
+            # CrewAI has no cancel API, so its own callbacks are the abort
+            # points: they run between steps and tasks, which bounds an
+            # abandoned crew to the step already in flight instead of the whole
+            # pipeline.
+            def _on_step(step: Any) -> None:
+                _abort_if_cancelled()
+                emit(AgentEvent("status", f"step: {type(step).__name__}"))
+
+            def _on_task(out: Any) -> None:
+                _abort_if_cancelled()
+                emit(AgentEvent("status", f"task done: {out.description[:60]}"))
+
+            crew.step_callback = _on_step
+            crew.task_callback = _on_task
+            _abort_if_cancelled()  # nothing to do if the turn is already gone
             result = crew.kickoff(inputs={"topic": inject(recalled, user_msg)})
             crewai_event_bus.flush(timeout=5.0)  # drain in-flight tool handlers
             # Exactly one usage event per turn, BEFORE final. Fake runs never
@@ -187,6 +221,10 @@ async def run_turn(
                 "usage", "", tokens_in=tin, tokens_out=tout, tokens_cache=tcache
             ))
             emit(AgentEvent("final", answer))
+        except _CrewCancelled:
+            # The consumer is gone: no error event (there is nobody to show it
+            # to) and nothing remembered — the user abandoned this exchange.
+            pass
         except Exception as e:  # noqa: BLE001 — surfaced to the UI as an event
             crewai_event_bus.flush(timeout=5.0)
             emit(AgentEvent("error", str(e)))
@@ -196,6 +234,15 @@ async def run_turn(
             loop.call_soon_threadsafe(queue.put_nowait, None)  # sentinel
 
     task = asyncio.create_task(asyncio.to_thread(kickoff))
-    while (ev := await queue.get()) is not None:
-        yield ev
-    await task
+    # A crew that outlives its turn would otherwise keep its handlers on the
+    # process-global bus, so its tool events would surface in the *next* turn.
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    try:
+        while (ev := await queue.get()) is not None:
+            yield ev
+        await task
+    finally:
+        cancelled.set()
+        for event_type, handler in handlers:
+            with contextlib.suppress(Exception):  # kickoff may have removed them
+                crewai_event_bus.off(event_type, handler)
