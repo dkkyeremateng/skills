@@ -138,6 +138,18 @@ export function active(tier = DEFAULT_TIER): string {
  * executes shell commands is a materially different trust level from one that
  * stores strings, so it is opt-in rather than a default anyone inherits.
  */
+/**
+ * Secrets seen after expansion, so `redact` can mask a value the file only
+ * refers to indirectly (`$VAR`, `!command`). A key must be expanded before any
+ * request can be made, so by the time a provider echoes it back into an error
+ * this holds it. Process-local and never persisted.
+ */
+const resolvedSecrets = new Set<string>();
+
+function rememberSecret(value: string): void {
+  if (value && value.length > 8 && value !== PLACEHOLDER_KEY) resolvedSecrets.add(value);
+}
+
 export function resolveValue(raw: string): string {
   if (!raw) return "";
   if (raw.startsWith("$")) return process.env[raw.slice(1)] || "";
@@ -173,6 +185,23 @@ export interface Resolved {
  * OPENAI_API_KEY and yields a 401 whose message names the wrong provider — the
  * most confusing failure this module can produce.
  */
+/** Expand a credential's key, remembering it so `redact` can mask it. */
+function resolvedKey(cred: Credential): string {
+  const key = resolveValue(cred.key || "");
+  rememberSecret(key);
+  return key || PLACEHOLDER_KEY;
+}
+
+/**
+ * The effective model name, resolving no secrets — for status/display only.
+ * Going through `resolve` on a repaint path would expand the key each time,
+ * spawning a subprocess for a `!command` helper. The name never depends on it.
+ */
+export function displayModel(model?: string, tier = DEFAULT_TIER, defaultModel = "gpt-4.1-mini"): string {
+  const cred = get(tier);
+  return model || cred.model || process.env.OPENAI_MODEL || defaultModel;
+}
+
 export function resolve(model?: string, tier = DEFAULT_TIER, defaultModel = "gpt-4.1-mini"): Resolved {
   const cred = get(tier);
   const name = model || cred.model || process.env.OPENAI_MODEL || defaultModel;
@@ -186,7 +215,7 @@ export function resolve(model?: string, tier = DEFAULT_TIER, defaultModel = "gpt
       // undefined apiKey as "read OPENAI_API_KEY yourself", which would pair the
       // env key with THIS credential's endpoint — the exact failure the
       // paragraph above rules out. `keyUnresolved` names the cause instead.
-      apiKey: resolveValue(cred.key || "") || PLACEHOLDER_KEY,
+      apiKey: resolvedKey(cred),
     };
   }
   const baseURL = process.env.OPENAI_API_BASE || undefined;
@@ -261,14 +290,27 @@ export function forget(name: string): boolean {
  * first 401 prints a live credential into the terminal and the transcript.
  */
 export function redact(text: string): string {
-  let out = text;
+  const secrets = new Set<string>(resolvedSecrets);
   for (const cred of Object.values(load().providers)) {
-    for (const field of ["key"] as const) {
-      const secret = cred[field];
-      if (typeof secret === "string" && secret.length > 8 && !/^[$!]/.test(secret)) {
-        out = out.split(secret).join(`${secret.slice(0, 4)}…${secret.slice(-2)}`);
-      }
+    const raw = cred.key;
+    if (typeof raw !== "string" || !raw) continue;
+    if (raw.startsWith("$")) {
+      // Cheap to expand, and worth doing here so a $VAR secret is masked even
+      // if nothing has called resolve() yet this process.
+      secrets.add(process.env[raw.slice(1)] || "");
+    } else if (raw.startsWith("!")) {
+      // Never run a helper just to redact — that would spawn a subprocess on an
+      // error path. `resolvedSecrets` already holds it if the key was used.
+      continue;
+    } else {
+      secrets.add(raw);
     }
+  }
+  let out = text;
+  // Longest first: a short secret that is a substring of a longer one must not
+  // partially mask it and leave the rest readable.
+  for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
+    if (secret.length > 8) out = out.split(secret).join(`${secret.slice(0, 4)}…${secret.slice(-2)}`);
   }
   return out;
 }

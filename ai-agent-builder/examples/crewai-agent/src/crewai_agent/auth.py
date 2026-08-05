@@ -40,6 +40,18 @@ PLACEHOLDER_KEY = "dummy"
 #: (stat key, parsed store) for the most recent read. See `load`.
 _CACHE: tuple[tuple[str, int, int], dict[str, Any]] | None = None
 
+#: Secrets seen after expansion, so `redact` can mask a value the file only
+#: refers to indirectly (`$VAR`, `!command`). Populated by `resolve`; a key must
+#: be expanded before any request can be made, so by the time a provider echoes
+#: it back into an error this holds it. Process-local and never persisted.
+_RESOLVED_SECRETS: set[str] = set()
+
+
+def _remember_secret(value: str) -> None:
+    """Track an expanded secret for later redaction (ignores short sentinels)."""
+    if value and len(value) > 8 and value != PLACEHOLDER_KEY:
+        _RESOLVED_SECRETS.add(value)
+
 
 def _blank() -> dict[str, Any]:
     return {"version": 1, "providers": {}, "active": {}}
@@ -205,12 +217,37 @@ def resolve(
             # — which would pair the env key with THIS credential's endpoint,
             # the exact failure the paragraph above rules out. The placeholder
             # keeps the pair intact and `key_unresolved` names the cause.
-            resolve_value(str(cred.get("key", ""))) or PLACEHOLDER_KEY,
+            _resolved_key(cred),
         )
     env_base = os.environ.get("OPENAI_API_BASE") or None
     # The scaffold's contract: a base URL implies a proxy/local server that
     # usually ignores the key, so "dummy" stands in when none is set.
     return name, env_base, os.environ.get("OPENAI_API_KEY") or ("dummy" if env_base else None)
+
+
+def _resolved_key(cred: dict[str, Any]) -> str:
+    """Expand a credential's key, remembering it so `redact` can mask it."""
+    key = resolve_value(str(cred.get("key", "")))
+    _remember_secret(key)
+    return key or PLACEHOLDER_KEY
+
+
+def display_model(
+    model: str | None = None,
+    *,
+    tier: str = DEFAULT_TIER,
+    default_model: str = "gpt-4.1-mini",
+) -> str:
+    """The effective model name, resolving no secrets.
+
+    Same precedence as `resolve`, but for display only. The status bar repaints
+    on a 0.1s timer, and going through `resolve` there would expand the key on
+    every repaint — spawning a subprocess ~10x a second for a `!command` helper,
+    on the UI thread. The name never depends on the key, so don't touch it.
+    """
+    cred = get(tier)
+    stored = cred.get("model") if isinstance(cred.get("model"), str) else ""
+    return model or stored or os.environ.get("OPENAI_MODEL") or default_model
 
 
 def key_unresolved(tier: str = DEFAULT_TIER) -> bool:
@@ -299,12 +336,29 @@ def redact(text: str) -> str:
     without this the first 401 prints a live credential into the terminal, the
     session transcript, and any CI log capturing it.
     """
-    out = text
+    secrets: set[str] = set(_RESOLVED_SECRETS)
     for cred in load()["providers"].values():
         if not isinstance(cred, dict):
             continue
         for field in ("key", "access", "refresh"):
-            secret = cred.get(field)
-            if isinstance(secret, str) and len(secret) > 8 and not secret.startswith(("$", "!")):
-                out = out.replace(secret, f"{secret[:4]}…{secret[-2:]}")
+            raw = cred.get(field)
+            if not isinstance(raw, str) or not raw:
+                continue
+            if raw.startswith("$"):
+                # Cheap to expand, and worth doing here so a $VAR secret is
+                # masked even if nothing has called resolve() yet this process.
+                secrets.add(os.environ.get(raw[1:], ""))
+            elif raw.startswith("!"):
+                # Never run a helper just to redact — that would spawn a
+                # subprocess on an error path. `_RESOLVED_SECRETS` already holds
+                # it if the key was ever used.
+                continue
+            else:
+                secrets.add(raw)
+    out = text
+    # Longest first: a short secret that is a substring of a longer one must not
+    # partially mask it and leave the rest readable.
+    for secret in sorted(secrets, key=len, reverse=True):
+        if len(secret) > 8:
+            out = out.replace(secret, f"{secret[:4]}…{secret[-2:]}")
     return out

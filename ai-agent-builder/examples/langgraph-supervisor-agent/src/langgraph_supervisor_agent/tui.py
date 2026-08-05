@@ -101,9 +101,14 @@ _READY = "Ready. Type a message, or / for commands (/help lists them)."
 def _model_provider(fake: bool, override: str | None = None) -> tuple[str, str]:
     if fake:
         return "scripted-fake", "offline"
-    model, base_url, _key = auth.resolve(override, default_model="gpt-4.1-mini")
+    # display_model, not resolve: this is called from _render_statusbar, which
+    # repaints on a 0.1s timer. resolve() would expand the key each time —
+    # ~10 subprocess spawns a second on the UI thread for a `!command` helper.
+    model = auth.display_model(override, default_model="gpt-4.1-mini")
     # A stored credential names itself; otherwise fall back to the env shape.
-    provider = auth.active() or ("openai-compatible" if base_url else "openai")
+    provider = auth.active() or (
+        "openai-compatible" if os.environ.get("OPENAI_API_BASE") else "openai"
+    )
     return model, provider
 
 

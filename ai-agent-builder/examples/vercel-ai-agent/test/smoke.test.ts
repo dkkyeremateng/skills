@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -373,6 +373,27 @@ describe("auth store", () => {
     delete process.env.OPENAI_API_BASE;
     delete process.env.OPENAI_API_KEY;
     delete process.env.OPENAI_MODEL;
+  });
+
+  it("redacts a secret reached through $VAR", () => {
+    // $VAR indirection is the recommended pattern, so it must not be the one
+    // redaction misses — masking only literals would leave the safer
+    // configuration with the weaker leak protection.
+    process.env.PROVIDER_TOKEN = "sk-live-INDIRECT-9999";
+    auth.setCredential("acme", { base_url: "https://acme.test/v1", key: "$PROVIDER_TOKEN" });
+    const leaked = "401 unauthorized: key sk-live-INDIRECT-9999 rejected";
+    expect(auth.redact(leaked)).not.toContain("sk-live-INDIRECT-9999");
+    delete process.env.PROVIDER_TOKEN;
+  });
+
+  it("displayModel never expands the key", () => {
+    // A repaint path must not run a secret helper.
+    process.env.VERCEL_AI_AUTH_ALLOW_EXEC = "1";
+    const marker = join(dir, `ran-${Math.random()}`);
+    auth.setCredential("vault", { model: "acme-1", key: `!touch ${marker}; echo sk-x` });
+    for (let i = 0; i < 10; i++) expect(auth.displayModel()).toBe("acme-1");
+    expect(existsSync(marker)).toBe(false);
+    delete process.env.VERCEL_AI_AUTH_ALLOW_EXEC;
   });
 
   it("reads an empty store as nothing configured", () => {

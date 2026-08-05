@@ -159,13 +159,20 @@ def resolve_value(raw: str) -> str:
 
 def redact(text: str) -> str:
     """Mask every stored secret in a string before it reaches a log, an error
-    message, or the transcript. Call this on anything user-visible."""
+    message, or the transcript. Call this on anything user-visible.
+
+    Mask the *expanded* value, not just what the file literally contains. A
+    credential written as `$VAR` or `!command` holds no secret to match on, so
+    a literal-only version silently protects the plaintext config and leaves
+    the indirected one — the form this guide recommends — fully exposed.
+    Track values as `resolve()` expands them, and expand `$VAR` here (a free
+    env lookup). Never run a `!command` helper from inside redact: it is on the
+    error path, and spawning a subprocess there is its own problem.
+    """
     out = text
-    for cred in load()["providers"].values():
-        for field in ("key", "access", "refresh"):
-            secret = cred.get(field)
-            if isinstance(secret, str) and len(secret) > 8:
-                out = out.replace(secret, secret[:4] + "…" + secret[-2:])
+    for secret in _secrets_seen_and_stored():
+        if len(secret) > 8:
+            out = out.replace(secret, secret[:4] + "…" + secret[-2:])
     return out
 ```
 
@@ -311,7 +318,14 @@ Then test the behaviours that actually break:
 - A corrupt/unreadable store degrades to "no credentials", never raises.
 - `redact()` masks the key in an error string — and is *called* on every
   user-visible seam, not merely defined. A test can assert the function; only a
-  grep tells you it is wired in.
+  grep tells you it is wired in. Test it against a `$VAR` credential too: with
+  literal-only masking the assertion passes for a pasted key and fails for the
+  indirected one this guide recommends.
+- **Nothing on a repaint path expands a secret.** The status bar re-renders on a
+  0.1s timer, so routing it through `resolve()` runs a `!command` helper ~10
+  times a second on the UI thread — blocking it, and hammering a credential
+  manager that may prompt or rate-limit. Give display code a lookup that
+  resolves no secrets, and assert the helper never runs across repeated calls.
 
 **A test-only shim can hide a whole broken branch.** In the TypeScript track,
 `require()` inside an ESM package (`"type": "module"`) is a `ReferenceError` — but
