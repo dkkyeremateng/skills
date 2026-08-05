@@ -396,6 +396,25 @@ describe("auth store", () => {
     delete process.env.VERCEL_AI_AUTH_ALLOW_EXEC;
   });
 
+  it("displayEndpoint agrees with resolve and never expands the key", () => {
+    // Reading OPENAI_API_BASE directly would name api.openai.com while the turn
+    // goes to the credential's gateway — the endpoint it never reaches.
+    process.env.VERCEL_AI_AUTH_ALLOW_EXEC = "1";
+    process.env.OPENAI_API_BASE = "https://api.openai.com/v1";
+    const marker = join(dir, `ran-${Math.random()}`);
+    auth.setCredential("gw", { base_url: "https://gw.test/v1", key: `!touch ${marker}; echo sk-x` });
+    for (let i = 0; i < 10; i++) expect(auth.displayEndpoint()).toBe("https://gw.test/v1");
+    expect(existsSync(marker)).toBe(false);
+    expect(auth.displayEndpoint()).toBe(auth.resolve().baseURL);
+    expect(auth.endpointLabel()).not.toContain("api.openai.com");
+
+    auth.deactivate();
+    expect(auth.displayEndpoint()).toBe("https://api.openai.com/v1");
+    delete process.env.OPENAI_API_BASE;
+    expect(auth.displayEndpoint()).toBe(auth.DEFAULT_ENDPOINT);
+    delete process.env.VERCEL_AI_AUTH_ALLOW_EXEC;
+  });
+
   it("reads an empty store as nothing configured", () => {
     expect(auth.providers()).toEqual([]);
     expect(auth.active()).toBe("");

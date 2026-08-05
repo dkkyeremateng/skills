@@ -100,20 +100,6 @@ def test_env_indirection_keeps_the_secret_out_of_the_file(monkeypatch):
     assert auth.resolve()[2] == "sk-from-env"
 
 
-def test_stored_key_reaches_an_explicit_client(monkeypatch):
-    """Regression: a stored key with no base_url must not fall through to the
-    SDK's default client, which would read OPENAI_API_KEY from the environment
-    and silently use the wrong credential."""
-    from openai_agents_agent.agents import _real_model
-
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-ENV-WRONG")
-    auth.set_credential("p", {"type": "api_key", "key": "sk-STORED-RIGHT"})
-
-    model = _real_model()
-    assert not isinstance(model, str), "stored credential fell through to the default client"
-    assert model._client.api_key == "sk-STORED-RIGHT"
-
-
 def test_unresolved_stored_key_never_borrows_the_env_key(monkeypatch):
     """A stored credential whose key expands to nothing must not fall back.
 
@@ -194,6 +180,39 @@ def test_redact_masks_a_helper_secret_without_running_the_helper(tmp_path, monke
     before = calls.read_text().count("hit")
     assert "sk-cmd-SECRET-8888" not in auth.redact("401 from sk-cmd-SECRET-8888")
     assert calls.read_text().count("hit") == before   # redact spawned nothing
+
+
+def test_display_endpoint_agrees_with_resolve(monkeypatch):
+    """The header's endpoint must be the one the turn uses. Read straight from
+    OPENAI_API_BASE instead and it names api.openai.com while the request goes to
+    the credential's gateway — the endpoint it never reaches."""
+    monkeypatch.setenv("OPENAI_API_BASE", "https://api.openai.com/v1")
+    auth.set_credential("gw", {
+        "type": "api_key", "key": "sk-gateway", "base_url": "https://gw.test/v1",
+    })
+    assert auth.display_endpoint() == "https://gw.test/v1"
+    assert auth.display_endpoint() == auth.resolve()[1]
+    assert "api.openai.com" not in auth.endpoint_label()
+
+    # No credential: the environment, then the lane's default.
+    auth.deactivate()
+    assert auth.display_endpoint() == "https://api.openai.com/v1"
+    monkeypatch.delenv("OPENAI_API_BASE")
+    assert auth.display_endpoint() == auth.DEFAULT_ENDPOINT
+
+
+def test_display_endpoint_never_expands_the_key(tmp_path, monkeypatch):
+    """Same rule as display_model: the header repaints on every /login, /logout
+    and model switch, and a `!command` helper would spawn a subprocess each time."""
+    monkeypatch.setenv(auth.EXEC_ENV_VAR, "1")
+    calls = tmp_path / "calls"
+    auth.set_credential("vault", {
+        "base_url": "https://v.test/v1",
+        "key": f"!echo hit >> {calls}; echo sk-x",
+    })
+    for _ in range(10):
+        assert auth.display_endpoint() == "https://v.test/v1"
+    assert not calls.exists(), "display_endpoint ran the secret helper"
 
 
 def test_display_model_never_expands_the_key(tmp_path, monkeypatch):

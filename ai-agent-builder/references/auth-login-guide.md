@@ -285,6 +285,36 @@ After a successful login, `/config` should show the active provider and the
 resolved model, and the footer should reflect the new model immediately —
 otherwise the user cannot tell the login took effect.
 
+**Anything that displays the endpoint resolves it through the same code the
+client does.** The scaffolds ship `auth.display_endpoint()` / `displayEndpoint()`
+— `display_model`'s twin — and the header, `/config` and every new status surface
+go through it. Three rules, each of which has already been broken once:
+
+- **Never read `OPENAI_API_BASE` (or hardcode `https://api.openai.com/v1`) at a
+  display site.** A stored credential outranks the environment, so the header
+  then prints `api.openai.com` while the turn goes to the credential's gateway —
+  it names the one endpoint the request never reaches, which is worse than
+  showing nothing. This is a *display* bug with no failing request behind it, so
+  nothing catches it except a test asserting `display_endpoint()` equals what
+  `resolve()` hands the client.
+- **A display path must not expand the key.** Going through `resolve()` to fill a
+  header runs the credential's `!command` helper — a subprocess on the UI thread
+  on every repaint, `/login`, `/logout` and model switch. Neither the endpoint
+  nor the model name depends on the key; the `display_*` pair exists so a render
+  cannot touch a secret at all.
+- **Repaint whenever the active credential changes.** `/login`, `/logout`,
+  `/logout NAME` and the model picker all change what the next turn will use;
+  each one calls the single `_refresh_config()` (header + status bar). Without it
+  the header keeps describing the provider the user just left.
+
+For a single OpenAI-compatible lane, `auth.DEFAULT_ENDPOINT` is the fallback when
+neither the credential nor the env names one. An agent that adds a **second
+provider lane** — a native Anthropic/Gemini client rather than a gateway — must
+replace that constant with a per-provider lookup keyed on the credential's
+`model_provider`, returning that SDK's own default (`https://api.anthropic.com`,
+…). Credentials on those lanes routinely pin no `base_url`, and falling back to
+OpenAI's URL there is exactly the mislabel above.
+
 ## Testing — non-optional
 
 Every scaffold's `tests/conftest.py` already carries this. Never remove it, and
