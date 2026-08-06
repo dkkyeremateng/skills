@@ -1361,3 +1361,108 @@ async def test_model_switch_keeps_the_conversation():
     graph = _graph_for(sid, True, None, True)
     state = await graph.aget_state({"configurable": {"thread_id": sid}})
     assert not state.values.get("messages"), "/new must still clear the conversation"
+
+
+# --- interrupted tool calls ------------------------------------------------------
+
+
+def _ai_with_calls(*ids):
+    """An assistant message that asked for tools and is still waiting."""
+    return AIMessage(
+        content="working on it",
+        tool_calls=[{"id": i, "name": f"tool_{n}", "args": {}} for n, i in enumerate(ids)],
+    )
+
+
+def test_an_unanswered_tool_call_gets_a_synthetic_result():
+    """Providers reject a tool call with no result, so a turn killed between the
+    model node and the tool node would brick the thread for good."""
+    from langchain_core.messages import HumanMessage
+
+    from langgraph_supervisor_agent.adapter import repair_tool_call_pairs
+
+    history = [HumanMessage(content="analyse this"), _ai_with_calls("a", "b", "c")]
+    fixed, made, dropped = repair_tool_call_pairs(history)
+    assert (made, dropped) == (3, 0)
+    results = [m for m in fixed if isinstance(m, ToolMessage)]
+    assert [m.tool_call_id for m in results] == ["a", "b", "c"]
+    assert all(m.status == "error" for m in results)
+    # The tool may well have worked and only its result been lost, so the message
+    # reports on the run and must not claim the tool itself failed.
+    assert "no result was recorded" in results[0].content.lower()
+    assert "tool failed" not in results[0].content.lower()
+
+
+def test_results_that_did_arrive_are_left_alone():
+    """A partially-answered batch keeps its real results and gains only the gaps."""
+    from langgraph_supervisor_agent.adapter import repair_tool_call_pairs
+
+    history = [
+        _ai_with_calls("a", "b", "c"),
+        ToolMessage(content="real answer", tool_call_id="b", name="tool_1"),
+    ]
+    fixed, made, dropped = repair_tool_call_pairs(history)
+    assert (made, dropped) == (2, 0)
+    results = [m for m in fixed if isinstance(m, ToolMessage)]
+    assert [m.tool_call_id for m in results] == ["b", "a", "c"]
+    assert results[0].content == "real answer"
+
+
+def test_a_result_whose_call_is_gone_is_dropped():
+    """The mirror-image break — a result with no call — which the API rejects
+    just as hard."""
+    from langchain_core.messages import HumanMessage
+
+    from langgraph_supervisor_agent.adapter import repair_tool_call_pairs
+
+    history = [HumanMessage(content="hi"), ToolMessage(content="x", tool_call_id="ghost")]
+    fixed, made, dropped = repair_tool_call_pairs(history)
+    assert (made, dropped) == (0, 1)
+    assert not [m for m in fixed if isinstance(m, ToolMessage)]
+
+
+def test_a_healthy_history_is_returned_unchanged():
+    from langchain_core.messages import HumanMessage
+
+    from langgraph_supervisor_agent.adapter import repair_tool_call_pairs
+
+    history = [
+        HumanMessage(content="hi"),
+        _ai_with_calls("a"),
+        ToolMessage(content="ok", tool_call_id="a", name="tool_0"),
+        AIMessage(content="done"),
+    ]
+    fixed, made, dropped = repair_tool_call_pairs(history)
+    assert (made, dropped) == (0, 0)
+    assert fixed == history
+
+
+async def test_a_broken_thread_heals_before_the_next_turn():
+    """End to end: seed a thread with an interrupted tool call, then take a turn —
+    it must answer rather than error, and say what it repaired."""
+    from langgraph_supervisor_agent.adapter import _graph_for, repair_tool_call_pairs
+
+    sid = "heal-e2e"
+    async for _ in run_turn("hi", sid, fake=True):
+        pass
+    graph = _graph_for(sid, True, None, True)
+    cfg = {"configurable": {"thread_id": sid}}
+    await graph.aupdate_state(cfg, {"messages": [_ai_with_calls("a", "b")]}, as_node="supervisor")
+
+    events = [e async for e in run_turn("still there?", sid, fake=True)]
+    assert not [e for e in events if e.kind == "error"]
+    assert len([e for e in events if e.kind == "final"]) == 1
+    assert any("unfinished tool call" in e.text for e in events if e.kind == "status")
+
+    messages = (await graph.aget_state(cfg)).values["messages"]
+    assert repair_tool_call_pairs(messages)[1:] == (0, 0), "thread must be left healthy"
+
+
+async def test_a_healthy_thread_is_not_rewritten():
+    """The repair runs every turn, so a clean thread must pay a read and nothing
+    else — no status line, no checkpoint churn."""
+    sid = "heal-noop"
+    async for _ in run_turn("hi", sid, fake=True):
+        pass
+    events = [e async for e in run_turn("again", sid, fake=True)]
+    assert not any("unfinished tool call" in e.text for e in events if e.kind == "status")

@@ -125,6 +125,98 @@ def _session_messages(session: AgentSession) -> list | None:
     return msgs if isinstance(msgs, list) else None
 
 
+#: What a synthesized result says. Phrased as a fact about the RUN rather than
+#: about the tool, because the tool may well have worked — the turn just died
+#: before its answer was recorded, and a model told "the tool failed" would
+#: report a failure that never happened.
+INTERRUPTED_TOOL_RESULT = (
+    "No result was recorded — the previous turn ended before this tool call "
+    "completed (cancelled, or the run failed). Call the tool again if you still "
+    "need it; do not report its outcome from memory."
+)
+
+
+def _call_ids(message, kind: str) -> list[tuple[str, str]]:
+    """``(call_id, name)`` for every ``function_call``/``function_result`` content
+    on a message."""
+    return [
+        (c.call_id, getattr(c, "name", "") or "tool")
+        for c in (getattr(message, "contents", None) or [])
+        if getattr(c, "type", "") == kind and getattr(c, "call_id", "")
+    ]
+
+
+def repair_tool_call_pairs(messages: list) -> tuple[list, int, int]:
+    """Make a message history satisfy "every tool call is answered, exactly once".
+
+    Providers reject a conversation where a tool call has no result after it. The
+    session's message list is appended to AS the run proceeds, so a turn that
+    dies between the call and its result — cancelled from the UI, killed mid-run,
+    or failed inside the tool — leaves exactly that shape behind, and then EVERY
+    later turn is rejected before it starts: the session is bricked until it is
+    cleared, which throws away the conversation to fix a bookkeeping artifact.
+
+    So the history is repaired on the way in rather than trusted: an unanswered
+    call gets a synthetic error result, and a result whose call is not in the
+    history at all is dropped. Returns ``(messages, synthesized, dropped)``.
+    """
+    declared = {cid for m in messages for cid, _n in _call_ids(m, "function_call")}
+    out: list = []
+    pending: list[tuple[str, str]] = []
+    synthesized = dropped = 0
+
+    def flush() -> None:
+        nonlocal synthesized
+        for cid, _name in pending:
+            out.append(Message("tool", [
+                Content.from_function_result(cid, exception=INTERRUPTED_TOOL_RESULT)
+            ]))
+            synthesized += 1
+        pending.clear()
+
+    for msg in messages:
+        results = _call_ids(msg, "function_result")
+        if results:
+            orphans = {cid for cid, _n in results if cid not in declared}
+            if orphans:
+                # Drop only the stranded content, not the whole message — it may
+                # carry results that ARE paired, or text alongside them.
+                kept = [c for c in msg.contents
+                        if getattr(c, "call_id", "") not in orphans]
+                dropped += len(msg.contents) - len(kept)
+                if not kept:
+                    continue
+                msg = Message(msg.role, kept)
+                results = _call_ids(msg, "function_result")
+            answered = {cid for cid, _n in results}
+            pending[:] = [p for p in pending if p[0] not in answered]
+            out.append(msg)
+            continue
+        flush()  # any other message ends the run of results
+        out.append(msg)
+        pending.extend(_call_ids(msg, "function_call"))
+    flush()
+    return out, synthesized, dropped
+
+
+def heal_session(session: AgentSession) -> int:
+    """Repair a session's stored history in place. Returns how many calls it
+    answered.
+
+    Runs before every turn, so a session broken by a cancel or a crash recovers
+    on the next message instead of erroring forever. A clean history is left
+    untouched.
+    """
+    msgs = _session_messages(session)
+    if not msgs:
+        return 0
+    fixed, synthesized, dropped = repair_tool_call_pairs(msgs)
+    if not (synthesized or dropped):
+        return 0
+    msgs[:] = fixed  # rewrite the list in place, as compact_session does
+    return synthesized
+
+
 async def compact_session(
     session_id: str,
     fake: bool = False,
@@ -250,6 +342,22 @@ async def run_turn(
                         f"auto-compacted {res['removed']} older message(s) — context "
                         f"was ~{round(prev / cap * 100)}% of the window",
                     )
+        # The session's history is appended to as the run proceeds, so a turn that
+        # died between a tool call and its result left a call with no result —
+        # a shape providers reject, which would make the session answer nothing
+        # until it was cleared. Heal it here instead, and say so rather than
+        # editing the conversation behind the user's back.
+        try:
+            healed = heal_session(session)
+        except Exception:  # noqa: BLE001 - a failed repair must not block the turn
+            healed = 0
+        if healed:
+            yield AgentEvent(
+                "status",
+                f"recovered {healed} unfinished tool call(s) from an interrupted "
+                "turn — their results are gone, so ask again if an answer below "
+                "looks thin",
+            )
         async for update in agent.run(inject(recalled, user_msg), stream=True, session=session):
             for content in update.contents or []:
                 ctype = content.type

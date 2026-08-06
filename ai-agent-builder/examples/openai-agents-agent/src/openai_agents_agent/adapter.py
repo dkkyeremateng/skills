@@ -311,7 +311,12 @@ async def run_turn(
                     text = _reasoning_text(getattr(ev.item, "raw_item", None))
                     if text:
                         yield AgentEvent("reasoning", text[:2000], agent=AGENT_NAME)
-        _history[key[0]] = result.to_input_list()  # persist conversation for the next turn
+        # Committed only from a COMPLETED run, and that is what keeps a
+        # cancelled or failed turn from stranding a tool call with no result —
+        # a shape every provider rejects, which would make every later turn
+        # fail on the way in. A history appended to as the run proceeds needs an
+        # explicit repair pass instead (see the LangGraph scaffolds).
+        _history[key[0]] = result.to_input_list()
         if not fake:
             u = result.context_wrapper.usage
             tokens_in = int(u.input_tokens or 0)

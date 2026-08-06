@@ -1313,3 +1313,110 @@ async def test_model_switch_keeps_the_conversation():
     )
     reset_session(sid)
     assert adapter._conversations.get(sid) is None, "/new must still clear the conversation"
+
+
+# --- interrupted tool calls ------------------------------------------------------
+
+
+def _call_msg(*ids):
+    """An assistant message that asked for tools and is still waiting."""
+    from agent_framework import Content, Message
+
+    return Message("assistant", [
+        Content.from_function_call(call_id=i, name=f"tool_{n}", arguments={})
+        for n, i in enumerate(ids)
+    ])
+
+
+def _result_msg(call_id, result="real answer"):
+    from agent_framework import Content, Message
+
+    return Message("tool", [Content.from_function_result(call_id, result=result)])
+
+
+def test_an_unanswered_tool_call_gets_a_synthetic_result():
+    """Providers reject a tool call with no result, and this session's history is
+    appended to AS the run proceeds — so a turn killed mid-tool strands one."""
+    from agent_framework import Message
+
+    from agent_framework_agent.adapter import repair_tool_call_pairs
+
+    history = [Message("user", "analyse this"), _call_msg("a", "b", "c")]
+    fixed, made, dropped = repair_tool_call_pairs(history)
+    assert (made, dropped) == (3, 0)
+    results = [c for m in fixed for c in (m.contents or [])
+               if c.type == "function_result"]
+    assert [c.call_id for c in results] == ["a", "b", "c"]
+    # The tool may well have worked and only its result been lost, so the message
+    # reports on the run and must not claim the tool itself failed.
+    assert "no result was recorded" in str(results[0].exception).lower()
+    assert "tool failed" not in str(results[0].exception).lower()
+
+
+def test_results_that_did_arrive_are_left_alone():
+    from agent_framework_agent.adapter import repair_tool_call_pairs
+
+    history = [_call_msg("a", "b", "c"), _result_msg("b")]
+    fixed, made, dropped = repair_tool_call_pairs(history)
+    assert (made, dropped) == (2, 0)
+    results = [c for m in fixed for c in (m.contents or [])
+               if c.type == "function_result"]
+    assert [c.call_id for c in results] == ["b", "a", "c"]
+    assert results[0].result == "real answer"
+
+
+def test_a_result_whose_call_is_gone_is_dropped():
+    """The mirror-image break — a result with no call — which providers reject
+    just as hard. Only the stranded content goes, not the whole message."""
+    from agent_framework import Message
+
+    from agent_framework_agent.adapter import repair_tool_call_pairs
+
+    history = [Message("user", "hi"), _result_msg("ghost")]
+    fixed, made, dropped = repair_tool_call_pairs(history)
+    assert (made, dropped) == (0, 1)
+    assert not [c for m in fixed for c in (m.contents or [])
+                if c.type == "function_result"]
+
+
+def test_a_healthy_history_is_returned_unchanged():
+    from agent_framework import Message
+
+    from agent_framework_agent.adapter import repair_tool_call_pairs
+
+    history = [Message("user", "hi"), _call_msg("a"), _result_msg("a"),
+               Message("assistant", "done")]
+    fixed, made, dropped = repair_tool_call_pairs(history)
+    assert (made, dropped) == (0, 0)
+    assert fixed == history
+
+
+async def test_a_broken_session_heals_before_the_next_turn():
+    """End to end: strand a tool call in the session's stored history, then take a
+    turn — it must answer rather than error, and say what it repaired."""
+    from agent_framework_agent.adapter import (
+        _session_messages,
+        _sessions,
+        repair_tool_call_pairs,
+    )
+
+    sid = "heal-e2e"
+    async for _ in run_turn("hi", sid, fake=True):
+        pass
+    _agent, session = _sessions[(sid, True, None, True)]
+    _session_messages(session).append(_call_msg("a", "b"))
+
+    events = [e async for e in run_turn("still there?", sid, fake=True)]
+    assert not [e for e in events if e.kind == "error"]
+    assert len([e for e in events if e.kind == "final"]) == 1
+    assert any("unfinished tool call" in e.text for e in events if e.kind == "status")
+    assert repair_tool_call_pairs(_session_messages(session))[1:] == (0, 0)
+
+
+async def test_a_healthy_session_is_not_rewritten():
+    """The repair runs every turn, so a clean history must cost nothing visible."""
+    sid = "heal-noop"
+    async for _ in run_turn("hi", sid, fake=True):
+        pass
+    events = [e async for e in run_turn("again", sid, fake=True)]
+    assert not any("unfinished tool call" in e.text for e in events if e.kind == "status")
