@@ -296,6 +296,11 @@ async def run_turn(
                     )
                 elif isinstance(ev, AgentRunResultEvent):
                     result = ev.result
+                    # Committed only from a COMPLETED run, and that is what keeps a
+                    # cancelled or failed turn from stranding a tool call with no result —
+                    # a shape every provider rejects, which would make every later turn
+                    # fail on the way in. A history appended to as the run proceeds needs an
+                    # explicit repair pass instead (see the LangGraph scaffolds).
                     _history[key[0]] = result.all_messages()
                     if not parts and result.output is not None:
                         # No streamed text deltas (rare): fall back to the final output.

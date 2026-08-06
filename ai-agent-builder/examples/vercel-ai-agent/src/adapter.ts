@@ -315,6 +315,11 @@ export async function* runTurn(
       .catch(() => [] as ModelMessage[]);
     const turnMessages: ModelMessage[] =
       responseMessages.length > 0 ? responseMessages : [{ role: "assistant", content: answer }];
+    // Committed only from a COMPLETED run, and that is what keeps a cancelled or
+    // failed turn from stranding a tool call with no result — a shape every
+    // provider rejects, which would make every later turn fail on the way in. A
+    // history appended to as the run proceeds needs an explicit repair pass
+    // instead (see the LangGraph scaffolds).
     histories.set(key, [...prior, { role: "user", content: userMsg }, ...turnMessages]);
     lastInput.set(key, tokensIn); // feed the next turn's auto-compact decision
     if (mem) mem.remember(userMsg, answer); // persist the exchange
